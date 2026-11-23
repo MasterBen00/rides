@@ -1,10 +1,11 @@
-// Stateless admin sessions: cookie value = "<expiresAtMs>.<base64url HMAC-SHA256(expiresAtMs)>".
+// Crypto helpers for sign-in. Sessions live in D1 (revocable); the cookie carries
+// "<sessionId>.<base64url HMAC-SHA256(sessionId)>" so a forged or truncated id never reaches the DB.
 
 const enc = new TextEncoder()
 
-function b64url(buf: ArrayBuffer): string {
+export function b64url(buf: ArrayBuffer | Uint8Array): string {
   let s = ''
-  for (const b of new Uint8Array(buf)) s += String.fromCharCode(b)
+  for (const b of buf instanceof Uint8Array ? buf : new Uint8Array(buf)) s += String.fromCharCode(b)
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
@@ -28,14 +29,30 @@ export async function checkPassword(given: string, expected: string, secret: str
   return safeEqual(b64url(a), b64url(b))
 }
 
-export async function createSession(secret: string, now: number, ttlMs: number): Promise<string> {
-  const exp = String(now + ttlMs)
-  return `${exp}.${b64url(await hmac(secret, exp))}`
+/** `bytes` random bytes as base64url (32 bytes → 43 characters). */
+export function randomToken(bytes = 32): string {
+  return b64url(crypto.getRandomValues(new Uint8Array(bytes)))
 }
 
-export async function verifySession(token: string | undefined, secret: string, now: number): Promise<boolean> {
-  if (!token) return false
-  const [exp, sig] = token.split('.')
-  if (!exp || !sig || !/^\d+$/.test(exp) || Number(exp) < now) return false
-  return safeEqual(sig, b64url(await hmac(secret, exp)))
+/**
+ * SHA-256 as base64url. Fine for sign-in link tokens: they are 256-bit random values, so a fast
+ * hash cannot be brute-forced (unlike a password, which would need a slow KDF).
+ */
+export async function sha256(s: string): Promise<string> {
+  return b64url(await crypto.subtle.digest('SHA-256', enc.encode(s)))
+}
+
+export const isTokenShaped = (s: string) => /^[A-Za-z0-9_-]{43}$/.test(s)
+
+/** Cookie value for a session id. */
+export async function signSessionId(secret: string, id: string): Promise<string> {
+  return `${id}.${b64url(await hmac(secret, `session:${id}`))}`
+}
+
+/** The session id from a cookie value, or null when it is malformed or the signature is wrong. */
+export async function verifySessionCookie(value: string | undefined, secret: string): Promise<string | null> {
+  if (!value) return null
+  const [id, sig, extra] = value.split('.')
+  if (!id || !sig || extra !== undefined || !isTokenShaped(id)) return null
+  return safeEqual(sig, b64url(await hmac(secret, `session:${id}`))) ? id : null
 }

@@ -9,6 +9,7 @@ import type {
   PrivacySettings,
   PublicRideCard,
   Ride,
+  RiderRef,
   RideStats,
   RouteVertex,
   Story,
@@ -21,7 +22,9 @@ export interface StoryInput {
   photos: Photo[]
   chapters: Chapter[]
   track: TrackPoint[] | null
+  /** The ride owner's privacy zones (zones are per rider). */
   privacy: PrivacySettings
+  rider?: RiderRef | null
 }
 
 /** Photos that appear on the public page: not hidden, and at least one variant uploaded. */
@@ -32,7 +35,7 @@ export function pickCover(ride: Ride, photos: Photo[]): Photo | null {
   return vis.find((p) => p.id === ride.coverPhotoId) ?? vis.find((p) => p.highlight) ?? vis[0] ?? null
 }
 
-export function rideCard(ride: Ride, photos: Photo[], distanceKm: number): PublicRideCard {
+export function rideCard(ride: Ride, photos: Photo[], distanceKm: number, rider: RiderRef | null = null): PublicRideCard {
   const cover = pickCover(ride, photos)
   return {
     slug: ride.slug,
@@ -45,6 +48,7 @@ export function rideCard(ride: Ride, photos: Photo[], distanceKm: number): Publi
     cover: cover ? { id: cover.id, blur: cover.blur, variants: cover.variants, width: cover.width, height: cover.height } : null,
     startPlace: ride.startPlace,
     endPlace: ride.endPlace,
+    rider,
   }
 }
 
@@ -53,7 +57,7 @@ export function rideCard(ride: Ride, photos: Photo[], distanceKm: number): Publi
  * hidden photos are gone, route points inside privacy zones are removed, and photos inside a
  * zone lose their coordinates (they still appear in the story, just without a map position).
  */
-export function buildStory({ ride, photos, chapters, track, privacy }: StoryInput): Story {
+export function buildStory({ ride, photos, chapters, track, privacy, rider = null }: StoryInput): Story {
   const vis = visiblePhotos(photos)
   const located = resolveLocations(vis)
   const zones = privacy.enabled ? privacy.zones : []
@@ -141,7 +145,7 @@ export function buildStory({ ride, photos, chapters, track, privacy }: StoryInpu
   }
 
   return {
-    ride: { ...rideCard(ride, photos, stats.distanceKm), status: ride.status, hasOg: !!ride.ogKey, ogVersion: ride.ogKey ? String(ride.updatedAt) : null },
+    ride: { ...rideCard(ride, photos, stats.distanceKm, rider), status: ride.status, hasOg: !!ride.ogKey, ogVersion: ride.ogKey ? String(ride.updatedAt) : null },
     stats,
     route: segments,
     routeKind: hasTrack ? 'track' : full.length > 1 ? 'photos' : 'none',

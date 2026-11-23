@@ -3,48 +3,82 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { stripMarkdownLite } from '../shared/markdown'
 import { slugify, uniqueSlug } from '../shared/slug'
 import { buildStory, heatPoints, rideCard } from '../shared/story'
-import { VARIANT_SIZES, type AdminRideSummary, type RidesIndex } from '../shared/types'
+import { formatKm } from '../shared/format'
+import {
+  VARIANT_SIZES,
+  type AdminRideSummary,
+  type AdminUserSummary,
+  type PrivacySettings,
+  type RiderProfile,
+  type RidesIndex,
+  type User,
+} from '../shared/types'
+import { SESSION_TTL_MS, createLoginLink, createSession, deleteSession, deleteUserSessions, pruneAuth, redeemLoginLink, sessionUser } from './auth'
 import {
   allSlugs,
   chaptersFor,
-  decodeTrack,
+  countRidePhotos,
+  countUserRides,
   encodeTrack,
+  getActiveUserByHandle,
+  getOwnChapterRideId,
+  getOwnPhotoRow,
+  getOwnRide,
   getPhotoForServing,
   getPhotoRow,
   getPrivacy,
-  getRide,
+  getPrivacyMany,
   getRideBySlug,
-  listRides,
+  getUser,
+  handleTaken,
+  listUserRides,
   maxPosition,
   photosFor,
   photosForRides,
+  privacyKey,
+  publishedRides,
   setPrivacy,
+  storageUsed,
   toPhoto,
-  toRide,
+  toUser,
   touchRide,
-  type RideRow,
+  type UserRow,
 } from './db'
 import { checkImage } from './lib/image'
 import { injectMeta, storyDescription } from './meta'
-import { checkPassword, createSession, verifySession } from './lib/session'
+import { checkPassword, signSessionId, verifySessionCookie } from './lib/session'
 import {
   validateChapter,
+  validateNewRider,
   validateOrder,
   validatePhotoCreate,
   validatePhotoPatch,
   validatePrivacy,
+  validateProfile,
   validateRidePatch,
   validateTrack,
+  validateUserPatch,
 } from './lib/validate'
 
-type AppEnv = { Bindings: Env }
+type AppEnv = {
+  Bindings: Env
+  /** Filled lazily by currentUser(): undefined = not looked up yet. */
+  Variables: { user: User | null | undefined; sessionId: string | null | undefined }
+}
 const app = new Hono<AppEnv>()
 
 const SESSION_COOKIE = 'rides_session'
-const SESSION_TTL_MS = 30 * 86_400_000
 const MAX_VARIANT_BYTES = 12 * 1024 * 1024
 const MAX_OG_BYTES = 3 * 1024 * 1024
 const IMMUTABLE = 'public, max-age=31536000, immutable'
+
+/** Free-tier guard rails for invited riders (the owner is not limited). */
+export const LIMITS = {
+  ridesPerRider: 200,
+  photosPerRide: 300,
+  defaultRiderQuotaBytes: 1024 ** 3,
+}
+const OWNER_ID = 'owner'
 
 /** Same policy as public/_headers; the Worker sets it on the HTML it serves itself. */
 const csp = (frameAncestors: string) =>
@@ -64,8 +98,24 @@ const csp = (frameAncestors: string) =>
   ].join('; ')
 
 const authConfigured = (env: Env) => !!(env.APP_PASSWORD && env.SESSION_SECRET)
-const isOwner = async (c: Context<AppEnv>) =>
-  authConfigured(c.env) && verifySession(getCookie(c, SESSION_COOKIE), c.env.SESSION_SECRET, Date.now())
+
+/** The signed-in, active user (looked up once per request), or null. */
+async function currentUser(c: Context<AppEnv>): Promise<User | null> {
+  const cached = c.get('user')
+  if (cached !== undefined) return cached
+  let user: User | null = null
+  const id = c.env.SESSION_SECRET ? await verifySessionCookie(getCookie(c, SESSION_COOKIE), c.env.SESSION_SECRET) : null
+  if (id) user = await sessionUser(c.env.DB, id)
+  c.set('sessionId', id)
+  c.set('user', user)
+  return user
+}
+
+/** The signed-in user inside /api/admin/* (the middleware guarantees one). */
+const me = (c: Context<AppEnv>) => c.get('user')!
+const isRider = (u: User) => u.role !== 'owner'
+const notFound = (c: Context<AppEnv>) => c.json({ error: 'Not found' }, 404)
+const mb = (bytes: number) => `${(bytes / 1024 ** 2).toFixed(bytes < 10 * 1024 ** 2 ? 1 : 0)} MB`
 
 const publicUrl = (c: Context<AppEnv>) => {
   const host = new URL(c.req.url).origin
@@ -83,58 +133,112 @@ app.onError((err, c) => {
 // Auth
 // =================================================================================================
 
-app.get('/api/session', async (c) => c.json({ configured: authConfigured(c.env), authenticated: await isOwner(c) }))
+app.get('/api/session', async (c) => {
+  const user = authConfigured(c.env) ? await currentUser(c) : null
+  return c.json({ configured: authConfigured(c.env), authenticated: !!user, user })
+})
 
-app.post('/api/login', async (c) => {
-  if (!authConfigured(c.env)) return c.json({ error: 'Login is not configured: set APP_PASSWORD and SESSION_SECRET.' }, 503)
-  const ip = c.req.header('cf-connecting-ip') ?? 'local'
-  if (c.env.LOGIN_LIMITER) {
-    const { success } = await c.env.LOGIN_LIMITER.limit({ key: ip })
-    if (!success) return c.json({ error: 'Too many attempts. Try again in a minute.' }, 429)
-  }
-  const body = await c.req.json<{ password?: unknown }>().catch(() => ({}) as { password?: unknown })
-  const password = typeof body.password === 'string' ? body.password : ''
-  if (!(await checkPassword(password, c.env.APP_PASSWORD, c.env.SESSION_SECRET))) return c.json({ error: 'Wrong password' }, 401)
-  setCookie(c, SESSION_COOKIE, await createSession(c.env.SESSION_SECRET, Date.now(), SESSION_TTL_MS), {
+async function startSession(c: Context<AppEnv>, userId: string) {
+  const now = Date.now()
+  await pruneAuth(c.env.DB, now)
+  const { id } = await createSession(c.env.DB, userId, now)
+  setCookie(c, SESSION_COOKIE, await signSessionId(c.env.SESSION_SECRET, id), {
     httpOnly: true,
     secure: new URL(c.req.url).protocol === 'https:',
     sameSite: 'Strict',
     path: '/',
     maxAge: SESSION_TTL_MS / 1000,
   })
+}
+
+async function rateLimited(c: Context<AppEnv>) {
+  if (!c.env.LOGIN_LIMITER) return false
+  const { success } = await c.env.LOGIN_LIMITER.limit({ key: c.req.header('cf-connecting-ip') ?? 'local' })
+  return !success
+}
+
+/** Owner sign-in with APP_PASSWORD. */
+app.post('/api/login', async (c) => {
+  if (!authConfigured(c.env)) return c.json({ error: 'Login is not configured: set APP_PASSWORD and SESSION_SECRET.' }, 503)
+  if (await rateLimited(c)) return c.json({ error: 'Too many attempts. Try again in a minute.' }, 429)
+  const body = await c.req.json<{ password?: unknown }>().catch(() => ({}) as { password?: unknown })
+  const password = typeof body.password === 'string' ? body.password : ''
+  if (!(await checkPassword(password, c.env.APP_PASSWORD, c.env.SESSION_SECRET))) return c.json({ error: 'Wrong password' }, 401)
+  await startSession(c, OWNER_ID)
   return c.json({ ok: true })
 })
 
-app.post('/api/logout', (c) => {
+/**
+ * Rider sign-in with a personal link (/login/<token>). The page POSTs the token, so link
+ * previewers that only GET the URL never spend it.
+ */
+app.post('/api/login/link', async (c) => {
+  if (!authConfigured(c.env)) return c.json({ error: 'Login is not configured.' }, 503)
+  if (await rateLimited(c)) return c.json({ error: 'Too many attempts. Try again in a minute.' }, 429)
+  const body = await c.req.json<{ token?: unknown }>().catch(() => ({}) as { token?: unknown })
+  const userId = await redeemLoginLink(c.env.DB, typeof body.token === 'string' ? body.token : '')
+  if (!userId) return c.json({ error: 'This sign-in link is invalid, expired or already used. Ask for a new one.' }, 410)
+  await startSession(c, userId)
+  return c.json({ ok: true })
+})
+
+app.post('/api/logout', async (c) => {
+  if (c.env.SESSION_SECRET) {
+    const id = await verifySessionCookie(getCookie(c, SESSION_COOKIE), c.env.SESSION_SECRET)
+    if (id) await deleteSession(c.env.DB, id)
+  }
   deleteCookie(c, SESSION_COOKIE, { path: '/' })
   return c.json({ ok: true })
 })
 
-// Owner-only API. Mutations also need a custom header, which a cross-site form or <img> cannot
-// send (on top of the SameSite=Strict cookie).
+// Signed-in API. Everything below acts only on the signed-in user's own rides, photos, chapters
+// and settings: other users' resources are 404, exactly like ones that don't exist. Mutations also
+// need a custom header, which a cross-site form or <img> cannot send (on top of SameSite=Strict).
 app.use('/api/admin/*', async (c, next) => {
-  if (!(await isOwner(c))) return c.json({ error: 'Unauthorized' }, 401)
+  if (!authConfigured(c.env) || !(await currentUser(c))) return c.json({ error: 'Unauthorized' }, 401)
   if (c.req.method !== 'GET' && c.req.header('x-rides') !== '1') return c.json({ error: 'Missing x-rides header' }, 400)
   await next()
 })
+
+// Owner-only: managing riders.
+app.use('/api/admin/users', async (c, next) => (me(c).role === 'owner' ? next() : notFound(c)))
+app.use('/api/admin/users/*', async (c, next) => (me(c).role === 'owner' ? next() : notFound(c)))
 
 // =================================================================================================
 // Owner: settings
 // =================================================================================================
 
-app.get('/api/admin/settings/privacy', async (c) => c.json(await getPrivacy(c.env.DB)))
+app.get('/api/admin/settings/privacy', async (c) => c.json(await getPrivacy(c.env.DB, me(c).id)))
 
 app.put('/api/admin/settings/privacy', async (c) => {
   const parsed = validatePrivacy(await c.req.json().catch(() => null))
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
-  await setPrivacy(c.env.DB, parsed.value)
+  await setPrivacy(c.env.DB, me(c).id, parsed.value)
   return c.json(parsed.value)
 })
 
 app.post('/api/admin/settings/privacy/dismiss', async (c) => {
-  const p = await getPrivacy(c.env.DB)
-  await setPrivacy(c.env.DB, { ...p, prompted: true })
+  const p = await getPrivacy(c.env.DB, me(c).id)
+  await setPrivacy(c.env.DB, me(c).id, { ...p, prompted: true })
   return c.json({ ...p, prompted: true })
+})
+
+app.get('/api/admin/profile', async (c) => c.json({ ...me(c), storageBytes: await storageUsed(c.env.DB, me(c).id) }))
+
+app.patch('/api/admin/profile', async (c) => {
+  const parsed = validateProfile(await c.req.json().catch(() => null))
+  if ('error' in parsed) return c.json({ error: parsed.error }, 400)
+  const v = parsed.value
+  const user = me(c)
+  if (v.handle && v.handle !== user.handle && (await handleTaken(c.env.DB, v.handle, user.id))) return c.json({ error: 'That handle is already taken' }, 409)
+  const col: Record<string, string> = { handle: 'handle', displayName: 'display_name', bio: 'bio', defaultBike: 'default_bike' }
+  const entries = Object.entries(v)
+  if (entries.length) {
+    await c.env.DB.prepare(`UPDATE users SET ${entries.map(([k]) => `${col[k]} = ?`).join(', ')} WHERE id = ?`)
+      .bind(...entries.map(([, x]) => x), user.id)
+      .run()
+  }
+  return c.json(await getUser(c.env.DB, user.id))
 })
 
 // =================================================================================================
@@ -142,7 +246,7 @@ app.post('/api/admin/settings/privacy/dismiss', async (c) => {
 // =================================================================================================
 
 app.get('/api/admin/rides', async (c) => {
-  const rides = await listRides(c.env.DB)
+  const rides = await listUserRides(c.env.DB, me(c).id)
   const photos = await photosForRides(c.env.DB, rides.map((r) => r.id))
   const out: AdminRideSummary[] = rides.map((r) => {
     const list = photos.get(r.id) ?? []
@@ -153,34 +257,41 @@ app.get('/api/admin/rides', async (c) => {
 })
 
 app.post('/api/admin/rides', async (c) => {
-  const parsed = validateRidePatch(await c.req.json().catch(() => null), true)
+  const user = me(c)
+  const parsed = validateRidePatch(await c.req.json().catch(() => null), true, user.defaultBike)
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
   const v = parsed.value
+  if (isRider(user) && (await countUserRides(c.env.DB, user.id)) >= LIMITS.ridesPerRider)
+    return c.json({ error: `You've reached the limit of ${LIMITS.ridesPerRider} rides. Delete an old one to add more.` }, 403)
   const taken = await allSlugs(c.env.DB)
   const slug = uniqueSlug(v.slug ?? slugify(v.title!, v.date), taken)
   const id = newId()
   const now = Date.now()
   await c.env.DB.prepare(
-    'INSERT INTO rides (id, slug, title, subtitle, date, bike, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO rides (id, user_id, slug, title, subtitle, date, bike, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   )
-    .bind(id, slug, v.title, v.subtitle ?? '', v.date, v.bike || 'Yamaha R15 v3', 'draft', now, now)
+    .bind(id, user.id, slug, v.title, v.subtitle ?? '', v.date, v.bike || user.defaultBike || 'Motorbike', 'draft', now, now)
     .run()
   return c.json({ id, slug }, 201)
 })
 
 app.get('/api/admin/rides/:id', async (c) => {
-  const found = await getRide(c.env.DB, c.req.param('id'), true)
-  if (!found) return c.json({ error: 'Not found' }, 404)
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), me(c).id, true)
+  if (!found) return notFound(c)
   const [photos, chapters] = await Promise.all([photosFor(c.env.DB, found.ride.id), chaptersFor(c.env.DB, found.ride.id)])
   return c.json({ ride: found.ride, photos, chapters, track: found.track })
 })
 
 app.patch('/api/admin/rides/:id', async (c) => {
-  const found = await getRide(c.env.DB, c.req.param('id'))
-  if (!found) return c.json({ error: 'Not found' }, 404)
-  const parsed = validateRidePatch(await c.req.json().catch(() => null))
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), me(c).id)
+  if (!found) return notFound(c)
+  const parsed = validateRidePatch(await c.req.json().catch(() => null), false, me(c).defaultBike)
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
   const v = parsed.value
+  if (v.coverPhotoId) {
+    const photo = await getPhotoRow(c.env.DB, v.coverPhotoId)
+    if (!photo || photo.ride_id !== found.ride.id) return c.json({ error: 'The cover must be one of this ride\'s photos' }, 400)
+  }
   if (v.slug && v.slug !== found.ride.slug) {
     const taken = (await allSlugs(c.env.DB)).filter((s) => s !== found.ride.slug)
     if (taken.includes(v.slug)) return c.json({ error: 'That slug is already used by another ride' }, 409)
@@ -210,20 +321,26 @@ app.patch('/api/admin/rides/:id', async (c) => {
   sets.push('updated_at = ?')
   vals.push(now)
   await c.env.DB.prepare(`UPDATE rides SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, found.ride.id).run()
-  return c.json((await getRide(c.env.DB, found.ride.id))!.ride)
+  return c.json((await getOwnRide(c.env.DB, found.ride.id, me(c).id))!.ride)
 })
 
 app.delete('/api/admin/rides/:id', async (c) => {
-  const found = await getRide(c.env.DB, c.req.param('id'))
-  if (!found) return c.json({ error: 'Not found' }, 404)
-  for (const prefix of [`photos/${found.ride.id}/`, `og/${found.ride.id}/`]) await deletePrefix(c.env.PHOTOS, prefix)
-  await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM photos WHERE ride_id = ?').bind(found.ride.id),
-    c.env.DB.prepare('DELETE FROM chapters WHERE ride_id = ?').bind(found.ride.id),
-    c.env.DB.prepare('DELETE FROM rides WHERE id = ?').bind(found.ride.id),
-  ])
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), me(c).id)
+  if (!found) return notFound(c)
+  await deleteRides(c.env, [found.ride.id])
   return c.json({ ok: true })
 })
+
+/** Deletes rides with their photos, chapters and R2 objects. */
+async function deleteRides(env: Env, rideIds: string[]) {
+  for (const id of rideIds) for (const prefix of [`photos/${id}/`, `og/${id}/`]) await deletePrefix(env.PHOTOS, prefix)
+  const stmts = rideIds.flatMap((id) => [
+    env.DB.prepare('DELETE FROM photos WHERE ride_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM chapters WHERE ride_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM rides WHERE id = ?').bind(id),
+  ])
+  if (stmts.length) await env.DB.batch(stmts)
+}
 
 async function deletePrefix(bucket: R2Bucket, prefix: string) {
   let cursor: string | undefined
@@ -235,8 +352,8 @@ async function deletePrefix(bucket: R2Bucket, prefix: string) {
 }
 
 app.put('/api/admin/rides/:id/track', async (c) => {
-  const found = await getRide(c.env.DB, c.req.param('id'))
-  if (!found) return c.json({ error: 'Not found' }, 404)
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), me(c).id)
+  if (!found) return notFound(c)
   const parsed = validateTrack(await c.req.json().catch(() => null))
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
   const { name, points, stats } = parsed.value
@@ -247,14 +364,18 @@ app.put('/api/admin/rides/:id/track', async (c) => {
 })
 
 app.delete('/api/admin/rides/:id/track', async (c) => {
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), me(c).id)
+  if (!found) return notFound(c)
   await c.env.DB.prepare('UPDATE rides SET track = NULL, track_name = NULL, track_stats = NULL, updated_at = ? WHERE id = ?')
-    .bind(Date.now(), c.req.param('id'))
+    .bind(Date.now(), found.ride.id)
     .run()
   return c.json({ ok: true })
 })
 
 app.put('/api/admin/rides/:id/order', async (c) => {
-  const rideId = c.req.param('id')
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), me(c).id)
+  if (!found) return notFound(c)
+  const rideId = found.ride.id
   const parsed = validateOrder(await c.req.json().catch(() => null))
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
   const stmts = parsed.value.map((it, i) =>
@@ -267,8 +388,8 @@ app.put('/api/admin/rides/:id/order', async (c) => {
 
 /** Share image (1200×630) rendered in the editor's canvas. */
 app.put('/api/admin/rides/:id/og', async (c) => {
-  const found = await getRide(c.env.DB, c.req.param('id'))
-  if (!found) return c.json({ error: 'Not found' }, 404)
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), me(c).id)
+  if (!found) return notFound(c)
   const bytes = new Uint8Array(await c.req.arrayBuffer())
   if (bytes.length > MAX_OG_BYTES) return c.json({ error: 'Image too large' }, 413)
   const check = checkImage(bytes)
@@ -285,10 +406,15 @@ app.put('/api/admin/rides/:id/og', async (c) => {
 // =================================================================================================
 
 app.post('/api/admin/rides/:id/photos', async (c) => {
-  const found = await getRide(c.env.DB, c.req.param('id'))
-  if (!found) return c.json({ error: 'Not found' }, 404)
+  const user = me(c)
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), user.id)
+  if (!found) return notFound(c)
   const parsed = validatePhotoCreate(await c.req.json().catch(() => null))
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
+  if (isRider(user) && (await countRidePhotos(c.env.DB, found.ride.id)) >= LIMITS.photosPerRide)
+    return c.json({ error: `A ride can have at most ${LIMITS.photosPerRide} photos.` }, 403)
+  const quota = await quotaError(c.env.DB, user, 1)
+  if (quota) return c.json({ error: quota }, 413)
   const v = parsed.value
   const id = newId()
   const pos = (await maxPosition(c.env.DB, found.ride.id)) + 1
@@ -302,40 +428,51 @@ app.post('/api/admin/rides/:id/photos', async (c) => {
   return c.json(toPhoto((await getPhotoRow(c.env.DB, id))!), 201)
 })
 
+/** Error message when `addBytes` more would push the user over their storage quota. */
+async function quotaError(db: D1Database, user: User, addBytes: number): Promise<string | null> {
+  if (user.storageQuotaBytes == null) return null
+  const used = await storageUsed(db, user.id)
+  if (used + addBytes <= user.storageQuotaBytes) return null
+  return `Storage quota reached: ${mb(used)} of ${mb(user.storageQuotaBytes)} used. Delete some photos or ask Baniamin for more space.`
+}
+
 app.get('/api/admin/photos/:id', async (c) => {
-  const row = await getPhotoRow(c.env.DB, c.req.param('id'))
-  return row ? c.json(toPhoto(row)) : c.json({ error: 'Not found' }, 404)
+  const row = await getOwnPhotoRow(c.env.DB, c.req.param('id'), me(c).id)
+  return row ? c.json(toPhoto(row)) : notFound(c)
 })
 
 /** Upload one size variant. Body = the raw WebP/JPEG bytes (already resized and EXIF-free). */
 app.put('/api/admin/photos/:id/file/:size', async (c) => {
   const size = Number(c.req.param('size'))
   if (!(VARIANT_SIZES as readonly number[]).includes(size)) return c.json({ error: 'Unknown size' }, 400)
-  const row = await getPhotoRow(c.env.DB, c.req.param('id'))
-  if (!row) return c.json({ error: 'Not found' }, 404)
+  const row = await getOwnPhotoRow(c.env.DB, c.req.param('id'), me(c).id)
+  if (!row) return notFound(c)
   const len = Number(c.req.header('content-length') ?? 0)
   if (len > MAX_VARIANT_BYTES) return c.json({ error: 'File too large' }, 413)
   const bytes = new Uint8Array(await c.req.arrayBuffer())
   if (bytes.length > MAX_VARIANT_BYTES) return c.json({ error: 'File too large' }, 413)
   const check = checkImage(bytes)
   if (!check.ok) return c.json({ error: check.error }, 415)
-  await c.env.PHOTOS.put(`photos/${row.ride_id}/${row.id}/${size}`, bytes, {
-    httpMetadata: { contentType: check.type, cacheControl: IMMUTABLE },
-  })
+  const key = `photos/${row.ride_id}/${row.id}/${size}`
+  // a retried variant replaces the earlier upload, so only the difference counts
+  const previous = (JSON.parse(row.variants) as number[]).includes(size) ? ((await c.env.PHOTOS.head(key))?.size ?? 0) : 0
+  const quota = await quotaError(c.env.DB, me(c), bytes.length - previous)
+  if (quota) return c.json({ error: quota }, 413)
+  await c.env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: check.type, cacheControl: IMMUTABLE } })
   // atomic "add to set" so parallel variant uploads don't overwrite each other
   await c.env.DB.prepare(
-    `UPDATE photos SET content_type = ?2, variants = (
+    `UPDATE photos SET content_type = ?2, bytes = MAX(0, bytes + ?4), variants = (
        SELECT json_group_array(v) FROM (SELECT DISTINCT value AS v FROM json_each(photos.variants) UNION SELECT ?3 ORDER BY v)
      ) WHERE id = ?1`,
   )
-    .bind(row.id, check.type, size)
+    .bind(row.id, check.type, size, bytes.length - previous)
     .run()
   return c.json(toPhoto((await getPhotoRow(c.env.DB, row.id))!))
 })
 
 app.patch('/api/admin/photos/:id', async (c) => {
-  const row = await getPhotoRow(c.env.DB, c.req.param('id'))
-  if (!row) return c.json({ error: 'Not found' }, 404)
+  const row = await getOwnPhotoRow(c.env.DB, c.req.param('id'), me(c).id)
+  if (!row) return notFound(c)
   const parsed = validatePhotoPatch(await c.req.json().catch(() => null))
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
   const v = parsed.value
@@ -354,8 +491,8 @@ app.patch('/api/admin/photos/:id', async (c) => {
 })
 
 app.delete('/api/admin/photos/:id', async (c) => {
-  const row = await getPhotoRow(c.env.DB, c.req.param('id'))
-  if (!row) return c.json({ error: 'Not found' }, 404)
+  const row = await getOwnPhotoRow(c.env.DB, c.req.param('id'), me(c).id)
+  if (!row) return notFound(c)
   await c.env.PHOTOS.delete(VARIANT_SIZES.map((s) => `photos/${row.ride_id}/${row.id}/${s}`))
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM photos WHERE id = ?').bind(row.id),
@@ -366,8 +503,8 @@ app.delete('/api/admin/photos/:id', async (c) => {
 })
 
 app.post('/api/admin/rides/:id/chapters', async (c) => {
-  const found = await getRide(c.env.DB, c.req.param('id'))
-  if (!found) return c.json({ error: 'Not found' }, 404)
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), me(c).id)
+  if (!found) return notFound(c)
   const parsed = validateChapter(await c.req.json().catch(() => null))
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
   const id = newId()
@@ -380,6 +517,8 @@ app.post('/api/admin/rides/:id/chapters', async (c) => {
 })
 
 app.patch('/api/admin/chapters/:id', async (c) => {
+  const rideId = await getOwnChapterRideId(c.env.DB, c.req.param('id'), me(c).id)
+  if (!rideId) return notFound(c)
   const parsed = validateChapter(await c.req.json().catch(() => null))
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
   const v = parsed.value
@@ -388,15 +527,110 @@ app.patch('/api/admin/chapters/:id', async (c) => {
   if (v.title !== undefined) sets.push('title = ?'), vals.push(v.title)
   if (v.body !== undefined) sets.push('body = ?'), vals.push(v.body)
   if (!sets.length) return c.json({ ok: true })
-  const r = await c.env.DB.prepare(`UPDATE chapters SET ${sets.join(', ')} WHERE id = ? RETURNING ride_id`).bind(...vals, c.req.param('id')).first<{ ride_id: string }>()
-  if (!r) return c.json({ error: 'Not found' }, 404)
-  await touchRide(c.env.DB, r.ride_id)
+  await c.env.DB.prepare(`UPDATE chapters SET ${sets.join(', ')} WHERE id = ? AND ride_id = ?`).bind(...vals, c.req.param('id'), rideId).run()
+  await touchRide(c.env.DB, rideId)
   return c.json({ ok: true })
 })
 
 app.delete('/api/admin/chapters/:id', async (c) => {
-  const r = await c.env.DB.prepare('DELETE FROM chapters WHERE id = ? RETURNING ride_id').bind(c.req.param('id')).first<{ ride_id: string }>()
-  if (r) await touchRide(c.env.DB, r.ride_id)
+  const rideId = await getOwnChapterRideId(c.env.DB, c.req.param('id'), me(c).id)
+  if (!rideId) return notFound(c)
+  await c.env.DB.prepare('DELETE FROM chapters WHERE id = ? AND ride_id = ?').bind(c.req.param('id'), rideId).run()
+  await touchRide(c.env.DB, rideId)
+  return c.json({ ok: true })
+})
+
+// =================================================================================================
+// Owner: riders
+// =================================================================================================
+
+async function userSummaries(db: D1Database, id?: string): Promise<AdminUserSummary[]> {
+  const now = Date.now()
+  const { results } = await db
+    .prepare(
+      `SELECT u.*,
+         (SELECT COUNT(*) FROM rides r WHERE r.user_id = u.id) AS ride_count,
+         (SELECT COALESCE(SUM(p.bytes), 0) FROM photos p JOIN rides r ON r.id = p.ride_id WHERE r.user_id = u.id) AS storage_bytes,
+         (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?1) AS active_sessions,
+         (SELECT MAX(l.expires_at) FROM login_links l WHERE l.user_id = u.id AND l.used_at IS NULL AND l.expires_at > ?1) AS link_expires_at
+       FROM users u ${id ? 'WHERE u.id = ?2' : ''} ORDER BY u.role = 'owner' DESC, u.created_at`,
+    )
+    .bind(now, ...(id ? [id] : []))
+    .all<UserRow & { ride_count: number; storage_bytes: number; active_sessions: number; link_expires_at: number | null }>()
+  return results.map((r) => ({
+    ...toUser(r),
+    rideCount: r.ride_count,
+    storageBytes: r.storage_bytes,
+    activeSessions: r.active_sessions,
+    linkExpiresAt: r.link_expires_at,
+  }))
+}
+
+app.get('/api/admin/users', async (c) => c.json({ users: await userSummaries(c.env.DB) }))
+
+app.post('/api/admin/users', async (c) => {
+  const parsed = validateNewRider(await c.req.json().catch(() => null))
+  if ('error' in parsed) return c.json({ error: parsed.error }, 400)
+  const { handle, displayName } = parsed.value
+  if (await handleTaken(c.env.DB, handle)) return c.json({ error: 'That handle is already taken' }, 409)
+  const id = newId()
+  await c.env.DB.prepare(
+    "INSERT INTO users (id, handle, display_name, role, status, storage_quota_bytes, created_at) VALUES (?, ?, ?, 'rider', 'active', ?, ?)",
+  )
+    .bind(id, handle, displayName, LIMITS.defaultRiderQuotaBytes, Date.now())
+    .run()
+  return c.json((await userSummaries(c.env.DB, id))[0], 201)
+})
+
+/** A user the owner manages; `riderOnly` refuses the owner's own account. */
+async function managedUser(c: Context<AppEnv>, riderOnly: boolean) {
+  const user = await getUser(c.env.DB, c.req.param('id') ?? '')
+  if (!user) return { res: notFound(c) }
+  if (riderOnly && user.role === 'owner') return { res: c.json({ error: 'Not possible for the owner account' }, 400) }
+  return { user }
+}
+
+app.patch('/api/admin/users/:id', async (c) => {
+  const parsed = validateUserPatch(await c.req.json().catch(() => null))
+  if ('error' in parsed) return c.json({ error: parsed.error }, 400)
+  const v = parsed.value
+  const { user, res } = await managedUser(c, v.status !== undefined)
+  if (!user) return res
+  const sets: string[] = []
+  const vals: unknown[] = []
+  if (v.status !== undefined) sets.push('status = ?'), vals.push(v.status)
+  if (v.storageQuotaBytes !== undefined) sets.push('storage_quota_bytes = ?'), vals.push(v.storageQuotaBytes)
+  if (sets.length) await c.env.DB.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, user.id).run()
+  if (v.status === 'disabled') await deleteUserSessions(c.env.DB, user.id)
+  return c.json((await userSummaries(c.env.DB, user.id))[0])
+})
+
+app.post('/api/admin/users/:id/link', async (c) => {
+  const { user, res } = await managedUser(c, true)
+  if (!user) return res
+  if (user.status !== 'active') return c.json({ error: 'Enable this rider first' }, 400)
+  const { token, expiresAt } = await createLoginLink(c.env.DB, user.id)
+  return c.json({ url: `${publicUrl(c)}/login/${token}`, expiresAt }, 201)
+})
+
+app.post('/api/admin/users/:id/signout', async (c) => {
+  const { user, res } = await managedUser(c, false)
+  if (!user) return res
+  await deleteUserSessions(c.env.DB, user.id)
+  return c.json({ ok: true })
+})
+
+app.delete('/api/admin/users/:id', async (c) => {
+  const { user, res } = await managedUser(c, true)
+  if (!user) return res
+  const { results } = await c.env.DB.prepare('SELECT id FROM rides WHERE user_id = ?').bind(user.id).all<{ id: string }>()
+  await deleteRides(c.env, results.map((r) => r.id))
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+    c.env.DB.prepare('DELETE FROM login_links WHERE user_id = ?').bind(user.id),
+    c.env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(privacyKey(user.id)),
+    c.env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
+  ])
   return c.json({ ok: true })
 })
 
@@ -407,34 +641,68 @@ app.delete('/api/admin/chapters/:id', async (c) => {
 async function loadStory(c: Context<AppEnv>, slug: string) {
   const found = await getRideBySlug(c.env.DB, slug, true)
   if (!found) return null
-  const owner = found.ride.status === 'draft' ? await isOwner(c) : false
-  if (found.ride.status === 'draft' && !owner) return null
-  const [photos, chapters, privacy] = await Promise.all([photosFor(c.env.DB, found.ride.id), chaptersFor(c.env.DB, found.ride.id), getPrivacy(c.env.DB)])
-  return { ride: found.ride, story: buildStory({ ride: found.ride, photos, chapters, track: found.track, privacy }) }
+  // drafts: only their own rider can preview them
+  if (found.ride.status === 'draft' && (await currentUser(c))?.id !== found.userId) return null
+  const [photos, chapters, privacy] = await Promise.all([
+    photosFor(c.env.DB, found.ride.id),
+    chaptersFor(c.env.DB, found.ride.id),
+    getPrivacy(c.env.DB, found.userId),
+  ])
+  return { ride: found.ride, rider: found.rider, story: buildStory({ ride: found.ride, photos, chapters, track: found.track, privacy, rider: found.rider }) }
 }
 
 app.get('/api/rides/:slug', async (c) => {
   const loaded = await loadStory(c, c.req.param('slug'))
-  if (!loaded) return c.json({ error: 'Not found' }, 404)
+  if (!loaded) return notFound(c)
   const cacheable = loaded.ride.status === 'published'
   return c.json(loaded.story, 200, { 'cache-control': cacheable ? 'public, max-age=60' : 'private, no-store' })
 })
 
-app.get('/api/rides', async (c) => {
-  const rides = await c.env.DB.prepare("SELECT * FROM rides WHERE status = 'published' ORDER BY date DESC, created_at DESC").all<RideRow>()
-  const list = rides.results.map((r) => ({ ride: toRide(r), track: decodeTrack(r.track) }))
-  const [photos, privacy] = await Promise.all([photosForRides(c.env.DB, list.map((l) => l.ride.id)), getPrivacy(c.env.DB)])
-  const out: RidesIndex = { rides: [], totalKm: 0, totalPhotos: 0, heat: [] }
-  for (const { ride, track } of list) {
+/** Cards, totals and heatmap for a list of published rides, each with its own rider's privacy zones. */
+async function collection(db: D1Database, list: Awaited<ReturnType<typeof publishedRides>>) {
+  const [photos, privacy] = await Promise.all([photosForRides(db, list.map((l) => l.ride.id)), getPrivacyMany(db, list.map((l) => l.userId))])
+  const out = { rides: [] as RidesIndex['rides'], totalKm: 0, totalPhotos: 0, heat: [] as RidesIndex['heat'] }
+  for (const { ride, track, userId, rider } of list) {
     const p = photos.get(ride.id) ?? []
-    const story = buildStory({ ride, photos: p, chapters: [], track, privacy })
-    out.rides.push(rideCard(ride, p, story.stats.distanceKm))
+    const story = buildStory({ ride, photos: p, chapters: [], track, privacy: privacy.get(userId) as PrivacySettings, rider })
+    out.rides.push(rideCard(ride, p, story.stats.distanceKm, rider))
     out.totalKm += story.stats.distanceKm
     out.totalPhotos += story.stats.photoCount
     if (out.heat.length < 20_000) out.heat.push(...heatPoints(story.route, 200))
   }
   out.totalKm = Math.round(out.totalKm * 10) / 10
+  return out
+}
+
+app.get('/api/rides', async (c) => {
+  const [list, users] = await Promise.all([
+    publishedRides(c.env.DB),
+    c.env.DB.prepare("SELECT handle, display_name FROM users WHERE status = 'active'").all<{ handle: string; display_name: string }>(),
+  ])
+  const col = await collection(c.env.DB, list)
+  const riders = new Map(users.results.map((u) => [u.handle, { handle: u.handle, name: u.display_name, rides: 0, km: 0 }]))
+  for (const r of col.rides) {
+    const s = r.rider && riders.get(r.rider.handle)
+    if (s) (s.rides++, (s.km += r.distanceKm))
+  }
+  const out: RidesIndex = {
+    ...col,
+    riders: [...riders.values()].map((r) => ({ ...r, km: Math.round(r.km * 10) / 10 })).sort((a, b) => b.km - a.km || b.rides - a.rides || a.name.localeCompare(b.name)),
+  }
   return c.json(out, 200, { 'cache-control': 'public, max-age=60' })
+})
+
+async function loadProfile(c: Context<AppEnv>, handle: string): Promise<RiderProfile | null> {
+  const user = await getActiveUserByHandle(c.env.DB, handle)
+  if (!user) return null
+  const col = await collection(c.env.DB, await publishedRides(c.env.DB, user.id))
+  return { ...col, riders: [], rider: { handle: user.handle, name: user.displayName, bio: user.bio } }
+}
+
+app.get('/api/users/:handle', async (c) => {
+  const profile = await loadProfile(c, c.req.param('handle'))
+  if (!profile) return notFound(c)
+  return c.json(profile, 200, { 'cache-control': 'public, max-age=60' })
 })
 
 // =================================================================================================
@@ -445,9 +713,10 @@ app.get('/img/:id/:size', async (c) => {
   const size = Number(c.req.param('size'))
   if (!(VARIANT_SIZES as readonly number[]).includes(size)) return c.notFound()
   const meta = await getPhotoForServing(c.env.DB, c.req.param('id'))
-  if (!meta) return c.notFound()
+  if (!meta || meta.user_status !== 'active') return c.notFound()
   const isPublic = meta.status !== 'draft' && !meta.hidden
-  if (!isPublic && !(await isOwner(c))) return c.notFound()
+  // drafts and hidden photos: only the ride's own rider
+  if (!isPublic && (await currentUser(c))?.id !== meta.user_id) return c.notFound()
 
   const cache = typeof caches !== 'undefined' ? caches.default : null
   const cacheKey = new Request(new URL(c.req.path, c.req.url).toString())
@@ -510,18 +779,20 @@ async function ridePage(c: Context<AppEnv>, embed: boolean) {
     const res = injectMeta(shell, { title: 'Ride not found · Rides', description: 'This ride does not exist or is not public.', url: `${base}/r/${slug}`, image: null, noindex: true }, headers)
     return new Response(res.body, { status: 404, headers: res.headers })
   }
-  const { ride, story } = loaded
+  const { ride, story, rider } = loaded
   const description = storyDescription(story)
   const url = `${base}/r/${ride.slug}`
+  const profileUrl = `${base}/u/${rider.handle}`
   const image = story.ride.cover || ride.ogKey ? `${base}/og/${ride.slug}.jpg?v=${ride.updatedAt}` : `${base}/og-default.jpg`
   return injectMeta(
     shell,
     {
-      title: `${ride.title} · Rides`,
+      title: `${ride.title} by ${rider.name} · Rides`,
       description,
       url,
       image,
-      imageAlt: `${ride.title}: cover photo, route and stats`,
+      imageAlt: `${ride.title} by ${rider.name}: cover photo, route and stats`,
+      author: rider.name,
       type: 'article',
       noindex: embed || ride.status !== 'published',
       publishedAt: ride.publishedAt ? new Date(ride.publishedAt).toISOString() : undefined,
@@ -534,7 +805,7 @@ async function ridePage(c: Context<AppEnv>, embed: boolean) {
             description: stripMarkdownLite(description),
             image,
             datePublished: ride.publishedAt ? new Date(ride.publishedAt).toISOString() : ride.date,
-            author: { '@type': 'Person', name: 'Baniamin Shams', url: 'https://baniamin.com' },
+            author: { '@type': 'Person', name: rider.name, url: profileUrl },
             mainEntityOfPage: url,
           },
     },
@@ -545,10 +816,53 @@ async function ridePage(c: Context<AppEnv>, embed: boolean) {
 app.get('/r/:slug', (c) => ridePage(c, false))
 app.get('/embed/:slug', (c) => ridePage(c, true))
 
+app.get('/u/:handle', async (c) => {
+  const handle = c.req.param('handle')
+  const base = publicUrl(c)
+  const shell = await spaShell(c)
+  const headers = { 'content-security-policy': csp("'none'"), 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin' }
+  const profile = await loadProfile(c, handle).catch(() => null)
+  if (!profile) {
+    const res = injectMeta(shell, { title: 'Rider not found · Rides', description: 'This rider does not exist.', url: `${base}/u/${handle}`, image: null, noindex: true }, headers)
+    return new Response(res.body, { status: 404, headers: res.headers })
+  }
+  const { rider } = profile
+  const n = profile.rides.length
+  const stats = `${n} ride${n === 1 ? '' : 's'} · ${formatKm(profile.totalKm)} km · ${profile.totalPhotos} photos`
+  const description = (rider.bio ? `${rider.bio} — ${stats}` : `Motorbike rides by ${rider.name}, told as photo stories: ${stats}.`).slice(0, 300)
+  const latest = profile.rides.find((r) => r.cover)
+  return injectMeta(
+    shell,
+    {
+      title: `${rider.name} · Rides`,
+      description,
+      url: `${base}/u/${rider.handle}`,
+      image: latest ? `${base}/og/${latest.slug}.jpg` : `${base}/og-default.jpg`,
+      imageAlt: `Rides by ${rider.name}`,
+      type: 'profile',
+      author: rider.name,
+      noindex: n === 0,
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@type': 'ProfilePage',
+        mainEntity: { '@type': 'Person', name: rider.name, alternateName: rider.handle, description: rider.bio || undefined, url: `${base}/u/${rider.handle}` },
+      },
+    },
+    headers,
+  )
+})
+
 app.get('/sitemap.xml', async (c) => {
   const base = publicUrl(c)
-  const rides = await listRides(c.env.DB, true)
-  const urls = [`<url><loc>${base}/</loc></url>`, ...rides.map((r) => `<url><loc>${base}/r/${r.slug}</loc><lastmod>${new Date(r.updatedAt).toISOString().slice(0, 10)}</lastmod></url>`)]
+  const rides = await publishedRides(c.env.DB)
+  const lastmod = (t: number) => new Date(t).toISOString().slice(0, 10)
+  const profiles = new Map<string, number>()
+  for (const { ride, rider } of rides) profiles.set(rider.handle, Math.max(profiles.get(rider.handle) ?? 0, ride.updatedAt))
+  const urls = [
+    `<url><loc>${base}/</loc></url>`,
+    ...[...profiles].map(([handle, t]) => `<url><loc>${base}/u/${handle}</loc><lastmod>${lastmod(t)}</lastmod></url>`),
+    ...rides.map(({ ride }) => `<url><loc>${base}/r/${ride.slug}</loc><lastmod>${lastmod(ride.updatedAt)}</lastmod></url>`),
+  ]
   return c.body(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join('')}</urlset>`, 200, {
     'content-type': 'application/xml; charset=utf-8',
     'cache-control': 'public, max-age=3600',

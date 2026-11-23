@@ -1,4 +1,5 @@
 import { isValidLatLng } from '../../shared/geo'
+import { handleError } from '../../shared/handle'
 import { isValidSlug } from '../../shared/slug'
 import type { PrivacySettings, PrivacyZone, RideStatus, TrackPoint, TrackStats } from '../../shared/types'
 
@@ -29,7 +30,7 @@ export interface RidePatch {
   endPlace?: string | null
 }
 
-export function validateRidePatch(body: unknown, creating = false): Result<RidePatch> {
+export function validateRidePatch(body: unknown, creating = false, defaultBike = 'Yamaha R15 v3'): Result<RidePatch> {
   if (!isObj(body)) return { error: 'Expected a JSON object' }
   const out: RidePatch = {}
   if ('title' in body || creating) {
@@ -43,7 +44,7 @@ export function validateRidePatch(body: unknown, creating = false): Result<RideP
     if (!d || !isCalendarDate(d)) return { error: 'Date must be YYYY-MM-DD' }
     out.date = d
   }
-  if ('bike' in body) out.bike = text(body.bike, 60) || 'Yamaha R15 v3'
+  if ('bike' in body) out.bike = text(body.bike, 60) || defaultBike
   if ('status' in body) {
     if (body.status !== 'draft' && body.status !== 'published' && body.status !== 'unlisted') return { error: 'Invalid status' }
     out.status = body.status
@@ -186,4 +187,64 @@ export function validatePrivacy(body: unknown): Result<PrivacySettings> {
     })
   }
   return { value: { enabled: body.enabled !== false, zones, prompted: true } }
+}
+
+const handleOf = (v: unknown): Result<string> => {
+  const h = typeof v === 'string' ? v.trim().toLowerCase() : ''
+  const err = handleError(h)
+  return err ? { error: err } : { value: h }
+}
+
+export interface ProfilePatch {
+  handle?: string
+  displayName?: string
+  bio?: string
+  defaultBike?: string
+}
+
+export function validateProfile(body: unknown): Result<ProfilePatch> {
+  if (!isObj(body)) return { error: 'Expected a JSON object' }
+  const out: ProfilePatch = {}
+  if ('handle' in body) {
+    const h = handleOf(body.handle)
+    if ('error' in h) return h
+    out.handle = h.value
+  }
+  if ('displayName' in body) {
+    const n = text(body.displayName, 60)
+    if (!n) return { error: 'Display name is required' }
+    out.displayName = n
+  }
+  if ('bio' in body) out.bio = text(body.bio, 280) ?? ''
+  if ('defaultBike' in body) out.defaultBike = text(body.defaultBike, 60) || 'Motorbike'
+  return { value: out }
+}
+
+export function validateNewRider(body: unknown): Result<{ handle: string; displayName: string }> {
+  if (!isObj(body)) return { error: 'Expected a JSON object' }
+  const h = handleOf(body.handle)
+  if ('error' in h) return h
+  const displayName = text(body.displayName, 60)
+  if (!displayName) return { error: 'Display name is required' }
+  return { value: { handle: h.value, displayName } }
+}
+
+export const MAX_QUOTA_BYTES = 50 * 1024 ** 3
+
+export function validateUserPatch(body: unknown): Result<{ status?: 'active' | 'disabled'; storageQuotaBytes?: number | null }> {
+  if (!isObj(body)) return { error: 'Expected a JSON object' }
+  const out: { status?: 'active' | 'disabled'; storageQuotaBytes?: number | null } = {}
+  if ('status' in body) {
+    if (body.status !== 'active' && body.status !== 'disabled') return { error: 'Invalid status' }
+    out.status = body.status
+  }
+  if ('storageQuotaBytes' in body) {
+    if (body.storageQuotaBytes === null) out.storageQuotaBytes = null
+    else {
+      const q = finite(body.storageQuotaBytes)
+      if (q == null || q < 0 || q > MAX_QUOTA_BYTES) return { error: 'Quota must be between 0 and 50 GB' }
+      out.storageQuotaBytes = Math.round(q)
+    }
+  }
+  return { value: out }
 }

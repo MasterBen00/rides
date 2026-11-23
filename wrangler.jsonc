@@ -11,16 +11,16 @@
   "build": { "command": "npm run build:only" },
 
   // The Vue SPA. The Worker runs first for the API, images, OG images, the sitemap
-  // and the story/embed pages (it injects per-ride <meta> tags into index.html);
+  // and the story/profile/embed pages (it injects per-page <meta> tags into index.html);
   // everything else is a static asset with SPA fallback.
   "assets": {
     "directory": "./dist/client",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/img/*", "/og/*", "/r/*", "/embed/*", "/sitemap.xml"]
+    "run_worker_first": ["/api/*", "/img/*", "/og/*", "/r/*", "/u/*", "/embed/*", "/sitemap.xml"]
   },
 
-  // Rides, photos, chapters and settings.
+  // Users, sessions, sign-in links, rides, photos, chapters and settings.
   // Run `npx wrangler d1 create rides-db` and paste the id here.
   "d1_databases": [
     {
@@ -35,7 +35,7 @@
   // Run `npx wrangler r2 bucket create rides-photos` once.
   "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "rides-photos" }],
 
-  // Brute-force protection for the owner login: 5 attempts / minute / IP.
+  // Brute-force protection for the owner login and sign-in links: 5 attempts / minute / IP.
   "ratelimits": [
     { "name": "LOGIN_LIMITER", "namespace_id": "4231", "simple": { "limit": 5, "period": 60 } }
   ],

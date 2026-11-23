@@ -145,6 +145,12 @@ export interface StoryChapter {
 
 export type StoryItem = StoryPhoto | StoryChapter
 
+/** Who wrote a ride, as shown on public pages. */
+export interface RiderRef {
+  handle: string
+  name: string
+}
+
 export interface PublicRideCard {
   slug: string
   title: string
@@ -156,6 +162,7 @@ export interface PublicRideCard {
   cover: { id: string; blur: string | null; variants: number[]; width: number; height: number } | null
   startPlace: string | null
   endPlace: string | null
+  rider: RiderRef | null
 }
 
 export interface Story {
@@ -179,4 +186,42 @@ export interface RidesIndex {
   totalPhotos: number
   /** Sampled [lng, lat] points of every published ride (privacy-trimmed), for the heatmap. */
   heat: [number, number][]
+  /** Active riders (index only), most kilometres first. */
+  riders: RiderSummary[]
+}
+
+export interface RiderSummary extends RiderRef {
+  rides: number
+  km: number
+}
+
+/** Public profile page /u/<handle>. */
+export interface RiderProfile extends RidesIndex {
+  rider: { handle: string; name: string; bio: string }
+}
+
+// ---- users --------------------------------------------------------------------------------------
+
+export type UserRole = 'owner' | 'rider'
+export type UserStatus = 'active' | 'disabled'
+
+export interface User {
+  id: string
+  handle: string
+  displayName: string
+  bio: string
+  defaultBike: string
+  role: UserRole
+  status: UserStatus
+  /** Null = unlimited. */
+  storageQuotaBytes: number | null
+  createdAt: number
+}
+
+export interface AdminUserSummary extends User {
+  rideCount: number
+  storageBytes: number
+  activeSessions: number
+  /** Expiry of the newest unused sign-in link, if one is pending. */
+  linkExpiresAt: number | null
 }

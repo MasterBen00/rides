@@ -8,7 +8,9 @@ export interface PageMeta {
   url: string
   image: string | null
   imageAlt?: string
-  type?: 'website' | 'article'
+  type?: 'website' | 'article' | 'profile'
+  /** Rider name (story or profile page). */
+  author?: string
   noindex?: boolean
   publishedAt?: string
   jsonLd?: unknown
@@ -48,6 +50,7 @@ export function injectMeta(res: Response, meta: PageMeta, extraHeaders: Record<s
       `<meta name="twitter:image" content="${escapeHtml(meta.image)}">`,
     )
   }
+  if (meta.author) tags.push(`<meta property="${meta.type === 'profile' ? 'profile:username' : 'article:author'}" content="${escapeHtml(meta.author)}">`)
   if (meta.publishedAt) tags.push(`<meta property="article:published_time" content="${escapeHtml(meta.publishedAt)}">`)
   if (meta.noindex) tags.push('<meta name="robots" content="noindex, nofollow">')
   if (meta.jsonLd) tags.push(`<script type="application/ld+json">${JSON.stringify(meta.jsonLd).replace(/</g, '\\u003c')}</script>`)
@@ -55,6 +58,7 @@ export function injectMeta(res: Response, meta: PageMeta, extraHeaders: Record<s
   const rewritten = new HTMLRewriter()
     .on('title', { element: (el) => void el.setInnerContent(meta.title) })
     .on('meta[name="description"]', { element: (el) => void el.setAttribute('content', meta.description) })
+    .on('meta[name="author"]', { element: (el) => void (meta.author && el.setAttribute('content', meta.author)) })
     // the static defaults are replaced by the per-page tags above
     .on('meta[property^="og:"], meta[name^="twitter:"], link[rel="canonical"]', { element: (el) => void el.remove() })
     .on('head', { element: (el) => void el.append(tags.join('\n    '), { html: true }) })
