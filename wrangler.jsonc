@@ -1,0 +1,52 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rides",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // Lets a bare `npx wrangler deploy` (e.g. Cloudflare's Git builds) work from a clean
+  // checkout: wrangler runs this first, so the SPA in dist/client always exists.
+  "build": { "command": "npm run build:only" },
+
+  // The Vue SPA. The Worker runs first for the API, images, OG images, the sitemap
+  // and the story/embed pages (it injects per-ride <meta> tags into index.html);
+  // everything else is a static asset with SPA fallback.
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/img/*", "/og/*", "/r/*", "/embed/*", "/sitemap.xml"]
+  },
+
+  // Rides, photos, chapters and settings.
+  // Run `npx wrangler d1 create rides-db` and paste the id here.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rides-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Photo variants (WebP, EXIF-free) and OG images, served through the Worker.
+  // Run `npx wrangler r2 bucket create rides-photos` once.
+  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "rides-photos" }],
+
+  // Brute-force protection for the owner login: 5 attempts / minute / IP.
+  "ratelimits": [
+    { "name": "LOGIN_LIMITER", "namespace_id": "4231", "simple": { "limit": 5, "period": 60 } }
+  ],
+
+  "vars": {
+    // Canonical public URL, used in OG tags, the sitemap and share links.
+    "PUBLIC_URL": "https://rides.baniamin.com"
+  },
+
+  // Secrets (never in this file): APP_PASSWORD, SESSION_SECRET.
+  // Locally they come from .dev.vars (see .dev.vars.example).
+
+  "routes": [{ "pattern": "rides.baniamin.com", "custom_domain": true }]
+}
