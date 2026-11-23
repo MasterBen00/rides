@@ -172,6 +172,7 @@ async function copy(text: string, what: string) {
 }
 
 let mq: MediaQueryList | null = null
+let unmounted = false
 const onMq = () => {
   isDesktop.value = !!mq?.matches
   onScroll()
@@ -183,11 +184,14 @@ onMounted(async () => {
   mq.addEventListener('change', onMq)
   await load()
   await nextTick()
+  // left the page while the story was loading: don't attach listeners nobody will remove
+  if (unmounted) return
   window.addEventListener('scroll', onScroll, { passive: true })
   window.addEventListener('resize', onScroll)
   measure()
 })
 onBeforeUnmount(() => {
+  unmounted = true
   cancelAnimationFrame(raf)
   window.removeEventListener('scroll', onScroll)
   window.removeEventListener('resize', onScroll)

@@ -90,12 +90,6 @@ function addLayers(m: MlMap) {
       'circle-stroke-width': 2,
     },
   })
-  m.on('click', 'photos-dot', (e) => {
-    const id = e.features?.[0]?.properties?.id
-    if (typeof id === 'string') emit('select', id)
-  })
-  m.on('mouseenter', 'photos-dot', () => (m.getCanvas().style.cursor = 'pointer'))
-  m.on('mouseleave', 'photos-dot', () => (m.getCanvas().style.cursor = ''))
   ready = true
   updateProgress()
 }
@@ -169,6 +163,13 @@ onMounted(async () => {
       ready = false
       addLayers(m)
     })
+    // layer handlers live on the map, not the style: register once so a theme switch doesn't stack them
+    m.on('click', 'photos-dot', (e) => {
+      const id = e.features?.[0]?.properties?.id
+      if (typeof id === 'string') emit('select', id)
+    })
+    m.on('mouseenter', 'photos-dot', () => (m.getCanvas().style.cursor = 'pointer'))
+    m.on('mouseleave', 'photos-dot', () => (m.getCanvas().style.cursor = ''))
     map.value = m
   } catch (e) {
     console.error(e)

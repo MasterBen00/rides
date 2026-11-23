@@ -75,11 +75,6 @@ function addLayers(m: MlMap) {
       'circle-stroke-width': ['case', ['get', 'sel'], 3, 1.5],
     },
   })
-  m.on('click', 'points', (e) => {
-    if (props.picking) return
-    const id = e.features?.[0]?.properties?.id
-    if (typeof id === 'string') emit('select', id)
-  })
   fit()
 }
 
@@ -119,6 +114,12 @@ onMounted(async () => {
   })
   m.addControl(new lib.NavigationControl({ showCompass: false }), 'top-right')
   m.on('style.load', () => addLayers(m))
+  // registered once (not per style load) so a theme switch doesn't fire "select" twice
+  m.on('click', 'points', (e) => {
+    if (props.picking) return
+    const id = e.features?.[0]?.properties?.id
+    if (typeof id === 'string') emit('select', id)
+  })
   m.on('click', (e) => {
     if (props.picking) emit('pick', { lat: e.lngLat.lat, lng: e.lngLat.lng })
   })
