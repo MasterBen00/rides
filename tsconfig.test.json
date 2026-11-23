@@ -10,5 +10,7 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["test/**/*.ts", "worker/lib/**/*.ts", "shared/**/*.ts"]
+  "include": ["test/**/*.ts", "worker/lib/**/*.ts", "shared/**/*.ts"],
+  // Tests that run the Worker app (and so need the Workers types) are checked by tsconfig.test-worker.json.
+  "exclude": ["test/idor.test.ts", "test/multi-user.test.ts", "test/helpers/**"]
 }
