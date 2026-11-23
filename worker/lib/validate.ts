@@ -8,6 +8,15 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : undefined)
 const finite = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
+/** "YYYY-MM-DD" that is a real day (Date.parse alone accepts e.g. 2026-02-31 and rolls it over). */
+export function isCalendarDate(d: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d)
+  if (!m) return false
+  const [y, mo, day] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  const t = new Date(Date.UTC(y, mo - 1, day))
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === day
+}
+
 export interface RidePatch {
   title?: string
   subtitle?: string
@@ -31,7 +40,7 @@ export function validateRidePatch(body: unknown, creating = false): Result<RideP
   if ('subtitle' in body) out.subtitle = text(body.subtitle, 240) ?? ''
   if ('date' in body || creating) {
     const d = text(body.date, 10)
-    if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(Date.parse(d))) return { error: 'Date must be YYYY-MM-DD' }
+    if (!d || !isCalendarDate(d)) return { error: 'Date must be YYYY-MM-DD' }
     out.date = d
   }
   if ('bike' in body) out.bike = text(body.bike, 60) || 'Yamaha R15 v3'

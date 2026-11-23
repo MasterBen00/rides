@@ -487,7 +487,7 @@ app.get('/og/:file', async (c) => {
     }
   }
   const photos = await photosFor(c.env.DB, found.ride.id)
-  const cover = photos.find((p) => p.id === found.ride.coverPhotoId && !p.hidden) ?? photos.find((p) => !p.hidden && p.variants.length)
+  const cover = photos.find((p) => p.id === found.ride.coverPhotoId && !p.hidden && p.variants.length) ?? photos.find((p) => !p.hidden && p.variants.length)
   if (cover) return c.redirect(`/img/${cover.id}/1280`, 302)
   return c.redirect('/og-default.jpg', 302)
 })
