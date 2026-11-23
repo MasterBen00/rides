@@ -26,7 +26,7 @@
     {
       "binding": "DB",
       "database_name": "rides-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "4af73140-71e4-423e-86a6-7208984ad5e4",
       "migrations_dir": "migrations"
     }
   ],
