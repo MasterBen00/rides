@@ -67,8 +67,9 @@ async function load() {
 
 // ---- details ---------------------------------------------------------------------------------
 const savingDetails = ref(false)
-async function saveDetails() {
-  if (!ride.value) return
+/** Resolves to false when the save failed (the error is already shown). */
+async function saveDetails(): Promise<boolean> {
+  if (!ride.value) return false
   savingDetails.value = true
   try {
     ride.value = await api.updateRide(rideId, {
@@ -81,8 +82,10 @@ async function saveDetails() {
       endPlace: form.endPlace || null,
     })
     flash('Saved')
+    return true
   } catch (e) {
     fail(e)
+    return false
   } finally {
     savingDetails.value = false
   }
@@ -230,8 +233,12 @@ async function saveChapter(c: Chapter) {
   await api.updateChapter(c.id, { title: c.title, body: c.body }).catch(fail)
 }
 async function removeChapter(i: number, c: Chapter) {
-  await api.deleteChapter(c.id).catch(fail)
-  items.value.splice(i, 1)
+  try {
+    await api.deleteChapter(c.id)
+    items.value.splice(i, 1)
+  } catch (e) {
+    fail(e)
+  }
 }
 
 // ---- route (GPX / KML / GeoJSON) ---------------------------------------------------------------
@@ -259,9 +266,13 @@ async function onTrackFile(e: Event) {
   }
 }
 async function removeTrack() {
-  await api.deleteTrack(rideId).catch(fail)
-  track.value = null
-  if (ride.value) Object.assign(ride.value, { trackName: null, trackStats: null })
+  try {
+    await api.deleteTrack(rideId)
+    track.value = null
+    if (ride.value) Object.assign(ride.value, { trackName: null, trackStats: null })
+  } catch (e) {
+    fail(e)
+  }
 }
 
 // ---- map data --------------------------------------------------------------------------------
@@ -311,7 +322,8 @@ async function setStatus(status: RideStatus) {
   if (!ride.value) return
   publishing.value = true
   try {
-    await saveDetails()
+    // don't publish over details that failed to save (e.g. a taken slug): keep the error visible
+    if (!(await saveDetails())) return
     if (status !== 'draft') {
       if (!form.startPlace || !form.endPlace) await lookupPlaces().catch(() => undefined)
       await regenerateOg().catch((e) => console.warn('OG render failed', e))
@@ -327,7 +339,11 @@ async function setStatus(status: RideStatus) {
 
 async function deleteRide() {
   if (!ride.value || !confirm(`Delete "${ride.value.title}" with all photos? This cannot be undone.`)) return
-  await api.deleteRide(rideId).catch(fail)
+  try {
+    await api.deleteRide(rideId)
+  } catch (e) {
+    return fail(e) // stay on the editor so the error is visible and nothing looks deleted
+  }
   await router.push('/admin')
 }
 
