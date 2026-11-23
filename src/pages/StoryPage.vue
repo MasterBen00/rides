@@ -240,6 +240,9 @@ watch(() => route.params.slug, () => location.reload())
           {{ story.ride.title }}
         </h1>
         <p v-if="story.ride.subtitle" class="rise mt-5 max-w-2xl text-lg text-white/80 sm:text-xl" style="animation-delay: 160ms">{{ story.ride.subtitle }}</p>
+        <p v-if="story.ride.rider" class="rise mt-4 text-white/75" style="animation-delay: 200ms">
+          by <RouterLink :to="`/u/${story.ride.rider.handle}`" class="font-medium text-white underline decoration-white/40 underline-offset-4 hover:decoration-white">{{ story.ride.rider.name }}</RouterLink>
+        </p>
         <div class="rise mt-8 flex flex-wrap items-end gap-x-10 gap-y-4" style="animation-delay: 240ms">
           <div v-for="s in stats.slice(0, 4)" :key="s.label">
             <div class="font-display text-3xl font-bold sm:text-4xl">
@@ -363,6 +366,9 @@ watch(() => route.params.slug, () => location.reload())
           <span class="text-gradient">{{ formatKm(story.stats.distanceKm) }} km</span> on the {{ story.ride.bike }}.
         </h2>
         <p v-if="story.ride.startPlace && story.ride.endPlace" class="mt-4 text-muted">{{ story.ride.startPlace }} → {{ story.ride.endPlace }}</p>
+        <p v-if="story.ride.rider" class="mt-2 text-muted">
+          A ride by <RouterLink :to="`/u/${story.ride.rider.handle}`" class="font-medium text-fg underline decoration-line-strong underline-offset-4 hover:decoration-signal">{{ story.ride.rider.name }}</RouterLink>
+        </p>
         <div class="mt-10 flex flex-wrap justify-center gap-3">
           <button type="button" class="btn btn-primary" @click="copy(shareUrl, 'link')">{{ copied === 'link' ? 'Link copied' : 'Copy link' }}</button>
           <button type="button" class="btn btn-ghost" @click="copy(embedCode, 'embed')">{{ copied === 'embed' ? 'Embed code copied' : 'Copy embed code' }}</button>

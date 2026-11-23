@@ -5,8 +5,12 @@ export const router = createRouter({
   routes: [
     { path: '/', name: 'index', component: () => import('./pages/IndexPage.vue') },
     { path: '/r/:slug', name: 'story', component: () => import('./pages/StoryPage.vue') },
+    { path: '/u/:handle', name: 'rider', component: () => import('./pages/RiderPage.vue') },
+    { path: '/login/:token', name: 'login-link', component: () => import('./pages/LoginLinkPage.vue'), meta: { title: 'Sign in · Rides' } },
     { path: '/embed/:slug', name: 'embed', component: () => import('./pages/EmbedPage.vue'), meta: { bare: true } },
-    { path: '/admin', name: 'admin', component: () => import('./pages/AdminPage.vue'), meta: { title: 'Owner · Rides' } },
+    { path: '/admin', name: 'admin', component: () => import('./pages/AdminPage.vue'), meta: { title: 'My rides · Rides' } },
+    { path: '/admin/profile', name: 'profile', component: () => import('./pages/ProfilePage.vue'), meta: { title: 'Profile · Rides' } },
+    { path: '/admin/riders', name: 'riders', component: () => import('./pages/RidersPage.vue'), meta: { title: 'Riders · Rides' } },
     { path: '/admin/rides/:id', name: 'editor', component: () => import('./pages/RideEditor.vue'), meta: { title: 'Edit ride · Rides' } },
     { path: '/:pathMatch(.*)*', name: 'notfound', component: () => import('./pages/NotFound.vue') },
   ],

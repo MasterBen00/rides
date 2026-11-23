@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { formatDate, formatKm } from '../../shared/format'
 import type { RidesIndex } from '../../shared/types'
 import HeatMap from '../components/HeatMap.vue'
+import RideGrid from '../components/RideGrid.vue'
 import RideImage from '../components/RideImage.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import SiteHeader from '../components/SiteHeader.vue'
@@ -53,23 +54,37 @@ onMounted(async () => {
 <template>
   <div class="flex min-h-dvh flex-col">
     <SiteHeader>
-      <RouterLink to="/admin" class="btn btn-ghost btn-sm" rel="nofollow">Owner</RouterLink>
+      <RouterLink to="/admin" class="btn btn-ghost btn-sm" rel="nofollow">Sign in</RouterLink>
     </SiteHeader>
 
     <main class="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 sm:px-8">
       <section class="pt-10 pb-12 sm:pt-16">
-        <p class="eyebrow rise">Weekend rides · Yamaha R15 v3 · Bangladesh</p>
+        <p class="eyebrow rise">Weekend motorbike rides · Bangladesh</p>
         <h1 class="rise mt-4 font-display text-[clamp(3.25rem,10vw,8rem)] leading-[0.9] font-bold tracking-[-0.04em]" style="animation-delay: 60ms">
           <span class="text-gradient">{{ formatKm(counter) }}</span> km<br />
           <span class="text-muted">and counting.</span>
         </h1>
         <p class="rise mt-6 max-w-xl text-lg text-muted" style="animation-delay: 120ms">
-          Rides told as photo stories: where I went, what I saw and the road in between. Scroll a story and the map rides along.
+          Rides told as photo stories by Baniamin and friends: where we went, what we saw and the road in between. Scroll a story and the map rides along.
         </p>
         <div v-if="data" class="rise mt-8 flex flex-wrap gap-2" style="animation-delay: 180ms">
           <span class="chip">{{ data.rides.length }} ride{{ data.rides.length === 1 ? '' : 's' }}</span>
           <span class="chip">{{ data.totalPhotos }} photos</span>
+          <span v-if="data.riders.length > 1" class="chip">{{ data.riders.length }} riders</span>
         </div>
+      </section>
+
+      <section v-if="data && data.riders.length" class="mb-12" aria-labelledby="riders-h">
+        <h2 id="riders-h" class="eyebrow mb-3">Riders</h2>
+        <ul class="flex flex-wrap gap-2">
+          <li v-for="r in data.riders" :key="r.handle">
+            <RouterLink :to="`/u/${r.handle}`" class="card flex items-center gap-3 !rounded-full py-1.5 pr-4 pl-1.5 hover:border-line-strong">
+              <span class="bg-signal grid size-8 place-items-center rounded-full font-display text-sm font-bold text-white" aria-hidden="true">{{ r.name.slice(0, 1).toUpperCase() }}</span>
+              <span class="text-sm font-medium">{{ r.name }}</span>
+              <span class="font-mono text-[0.6875rem] text-muted">{{ formatKm(r.km) }} km · {{ r.rides }}</span>
+            </RouterLink>
+          </li>
+        </ul>
       </section>
 
       <p v-if="error" class="card p-6 text-danger">Couldn't load rides: {{ error }}</p>
@@ -96,24 +111,7 @@ onMounted(async () => {
 
         <p v-if="!data.rides.length" class="card p-10 text-center text-muted">No published rides yet. The first one is on its way.</p>
 
-        <div v-else-if="view === 'grid'" class="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-          <RouterLink v-for="(r, i) in data.rides" :key="r.slug" :to="`/r/${r.slug}`" class="group card rise overflow-hidden" :style="{ animationDelay: `${i * 50}ms` }">
-            <div class="aspect-[4/3] overflow-hidden">
-              <RideImage v-if="r.cover" :id="r.cover.id" :variants="r.cover.variants" :width="r.cover.width" :height="r.cover.height" :blur="r.cover.blur" :alt="r.title" sizes="(min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw" cover class="transition-transform duration-700 group-hover:scale-105 motion-reduce:transition-none" />
-              <div v-else class="bg-signal size-full opacity-30" />
-            </div>
-            <div class="p-5">
-              <p class="eyebrow">{{ formatDate(r.date) }}</p>
-              <h3 class="mt-2 font-display text-2xl leading-tight font-bold tracking-tight">{{ r.title }}</h3>
-              <p v-if="r.subtitle" class="mt-1 line-clamp-2 text-sm text-muted">{{ r.subtitle }}</p>
-              <div class="mt-4 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-muted">
-                <span><span class="text-fg">{{ formatKm(r.distanceKm) }}</span> km</span>
-                <span><span class="text-fg">{{ r.photoCount }}</span> photos</span>
-                <span v-if="r.startPlace && r.endPlace" class="truncate">{{ r.startPlace }} → {{ r.endPlace }}</span>
-              </div>
-            </div>
-          </RouterLink>
-        </div>
+        <RideGrid v-else-if="view === 'grid'" :rides="data.rides" show-rider />
 
         <ol v-else class="relative border-l border-line pl-6 sm:pl-10">
           <li v-for="g in byYear" :key="g.year" class="mb-12">
@@ -127,7 +125,7 @@ onMounted(async () => {
                 <RideImage v-if="r.cover" :id="r.cover.id" :variants="r.cover.variants.slice(0, 1)" :width="r.cover.width" :height="r.cover.height" :blur="r.cover.blur" alt="" sizes="80px" cover />
               </div>
               <div class="min-w-0">
-                <p class="font-mono text-[0.6875rem] tracking-[0.1em] text-muted uppercase">{{ formatDate(r.date, 'short') }} · {{ formatKm(r.distanceKm) }} km</p>
+                <p class="font-mono text-[0.6875rem] tracking-[0.1em] text-muted uppercase">{{ formatDate(r.date, 'short') }} · {{ formatKm(r.distanceKm) }} km<template v-if="r.rider"> · {{ r.rider.name }}</template></p>
                 <p class="truncate font-display text-xl font-bold group-hover:text-gradient">{{ r.title }}</p>
               </div>
             </RouterLink>

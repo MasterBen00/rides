@@ -31,3 +31,12 @@ export function formatClock(ms: number | null, timeZone = 'Asia/Dhaka'): string 
   if (ms == null) return ''
   return new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone })
 }
+
+/** 1536 → "1.5 KB", 1073741824 → "1 GB". */
+export function formatBytes(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let v = bytes
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) (v /= 1024), i++
+  return `${i === 0 ? v : v >= 100 ? Math.round(v) : Math.round(v * 10) / 10} ${units[i]}`
+}

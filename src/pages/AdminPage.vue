@@ -3,10 +3,12 @@ import { onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { formatDate } from '../../shared/format'
 import type { AdminRideSummary, PrivacySettings } from '../../shared/types'
+import AdminBar from '../components/AdminBar.vue'
 import PrivacyZones from '../components/PrivacyZones.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import SiteHeader from '../components/SiteHeader.vue'
 import { api } from '../lib/api'
+import { authConfigured, currentUser, loadSession, signOut } from '../lib/session'
 
 const router = useRouter()
 const state = ref<'loading' | 'login' | 'ready' | 'unconfigured'>('loading')
@@ -19,14 +21,15 @@ const privacy = ref<PrivacySettings | null>(null)
 const showPrivacy = ref(false)
 
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
-const form = ref({ title: '', date: today(), subtitle: '', bike: 'Yamaha R15 v3' })
+const form = ref({ title: '', date: today(), subtitle: '', bike: '' })
 const createError = ref<string | null>(null)
 
 async function init() {
-  const s = await api.session()
-  if (!s.configured) state.value = 'unconfigured'
-  else if (!s.authenticated) state.value = 'login'
+  const user = await loadSession()
+  if (!authConfigured.value) state.value = 'unconfigured'
+  else if (!user) state.value = 'login'
   else {
+    if (!form.value.bike) form.value.bike = user.defaultBike
     state.value = 'ready'
     await refresh()
   }
@@ -54,7 +57,7 @@ async function login() {
 }
 
 async function logout() {
-  await api.logout()
+  await signOut()
   state.value = 'login'
 }
 
@@ -83,7 +86,7 @@ const statusClass: Record<string, string> = {
 }
 
 onMounted(() => {
-  document.title = 'Owner · Rides'
+  document.title = 'My rides · Rides'
   init().catch((e) => {
     loginError.value = String(e)
     state.value = 'login'
@@ -94,7 +97,7 @@ onMounted(() => {
 <template>
   <div class="flex min-h-dvh flex-col">
     <SiteHeader>
-      <button v-if="state === 'ready'" type="button" class="btn btn-ghost btn-sm" @click="logout">Log out</button>
+      <button v-if="state === 'ready'" type="button" class="btn btn-ghost btn-sm" @click="logout">Sign out</button>
     </SiteHeader>
     <main class="mx-auto w-full max-w-6xl flex-1 px-4 pb-20 sm:px-8">
       <div v-if="state === 'loading'" class="py-24 text-center"><span class="eyebrow">Loading…</span></div>
@@ -107,13 +110,15 @@ onMounted(() => {
       <form v-else-if="state === 'login'" class="card card-glow mx-auto mt-16 max-w-md p-8" @submit.prevent="login">
         <p class="eyebrow">Owner</p>
         <h1 class="mt-2 font-display text-3xl font-bold tracking-tight">Sign in</h1>
-        <label class="mt-6 block text-sm text-muted" for="pw">Password</label>
+        <label class="mt-6 block text-sm text-muted" for="pw">Owner password</label>
         <input id="pw" v-model="password" type="password" autocomplete="current-password" class="field mt-2" required autofocus />
         <p v-if="loginError" class="mt-3 text-sm text-danger" role="alert">{{ loginError }}</p>
         <button class="btn btn-primary mt-6 w-full" :disabled="busy || !password">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
+        <p class="mt-6 border-t border-line pt-4 text-sm text-muted">Friends: open the sign-in link Baniamin sent you.</p>
       </form>
 
       <template v-else>
+        <AdminBar v-if="currentUser" :user="currentUser" />
         <!-- first-run privacy prompt / settings -->
         <section v-if="showPrivacy && privacy" class="card card-glow mt-4 mb-10 p-5 sm:p-7">
           <p class="eyebrow">{{ privacy.prompted ? 'Settings' : 'Before your first ride' }}</p>
@@ -134,7 +139,7 @@ onMounted(() => {
         <div class="grid gap-8 pt-4 lg:grid-cols-[minmax(0,1fr)_360px]">
           <section>
             <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
-              <h1 class="font-display text-4xl font-bold tracking-tight">Your rides</h1>
+              <h1 class="font-display text-4xl font-bold tracking-tight">My rides</h1>
               <button v-if="privacy && !showPrivacy" type="button" class="btn btn-ghost btn-sm" @click="showPrivacy = true">
                 Privacy zones · {{ privacy.enabled ? privacy.zones.length : 'off' }}
               </button>

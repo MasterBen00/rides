@@ -1,4 +1,18 @@
-import type { AdminRideDetail, AdminRideSummary, Chapter, Photo, PrivacySettings, Ride, RidesIndex, Story, TrackPoint, TrackStats } from '../../shared/types'
+import type {
+  AdminRideDetail,
+  AdminRideSummary,
+  AdminUserSummary,
+  Chapter,
+  Photo,
+  PrivacySettings,
+  Ride,
+  RiderProfile,
+  RidesIndex,
+  Story,
+  TrackPoint,
+  TrackStats,
+  User,
+} from '../../shared/types'
 
 export class ApiError extends Error {
   constructor(
@@ -27,9 +41,20 @@ async function req<T>(method: string, url: string, body?: unknown, raw?: { body:
 }
 
 export const api = {
-  session: () => req<{ configured: boolean; authenticated: boolean }>('GET', '/api/session'),
+  session: () => req<{ configured: boolean; authenticated: boolean; user: User | null }>('GET', '/api/session'),
   login: (password: string) => req<{ ok: true }>('POST', '/api/login', { password }),
+  loginWithLink: (token: string) => req<{ ok: true }>('POST', '/api/login/link', { token }),
   logout: () => req<{ ok: true }>('POST', '/api/logout', {}),
+
+  profile: () => req<User & { storageBytes: number }>('GET', '/api/admin/profile'),
+  saveProfile: (p: Partial<Pick<User, 'handle' | 'displayName' | 'bio' | 'defaultBike'>>) => req<User>('PATCH', '/api/admin/profile', p),
+
+  users: () => req<{ users: AdminUserSummary[] }>('GET', '/api/admin/users'),
+  createUser: (u: { handle: string; displayName: string }) => req<AdminUserSummary>('POST', '/api/admin/users', u),
+  updateUser: (id: string, patch: { status?: User['status']; storageQuotaBytes?: number | null }) => req<AdminUserSummary>('PATCH', `/api/admin/users/${id}`, patch),
+  createLink: (id: string) => req<{ url: string; expiresAt: number }>('POST', `/api/admin/users/${id}/link`, {}),
+  signOutUser: (id: string) => req<{ ok: true }>('POST', `/api/admin/users/${id}/signout`, {}),
+  deleteUser: (id: string) => req<{ ok: true }>('DELETE', `/api/admin/users/${id}`),
 
   privacy: () => req<PrivacySettings>('GET', '/api/admin/settings/privacy'),
   savePrivacy: (p: Pick<PrivacySettings, 'enabled' | 'zones'>) => req<PrivacySettings>('PUT', '/api/admin/settings/privacy', p),
@@ -58,6 +83,7 @@ export const api = {
 
   story: (slug: string) => req<Story>('GET', `/api/rides/${encodeURIComponent(slug)}`),
   index: () => req<RidesIndex>('GET', '/api/rides'),
+  rider: (handle: string) => req<RiderProfile>('GET', `/api/users/${encodeURIComponent(handle)}`),
 }
 
 /** URL of a photo variant. */

@@ -368,7 +368,7 @@ onMounted(load)
 <template>
   <div class="min-h-dvh">
     <SiteHeader>
-      <RouterLink to="/admin" class="btn btn-ghost btn-sm">All rides</RouterLink>
+      <RouterLink to="/admin" class="btn btn-ghost btn-sm">My rides</RouterLink>
     </SiteHeader>
 
     <p v-if="loadError" class="card mx-auto mt-10 max-w-lg p-6 text-danger">{{ loadError }}</p>

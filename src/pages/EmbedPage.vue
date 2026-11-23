@@ -33,7 +33,7 @@ onMounted(async () => {
     <div class="absolute inset-0 bg-gradient-to-t from-[#05060a] via-[#05060a]/50 to-transparent" />
     <RouteSvg v-if="story.route.length" :route="story.route" :stroke="3" class="absolute top-5 right-5 size-24 drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)] sm:size-32" />
     <div class="absolute inset-x-0 bottom-0 p-6">
-      <p class="font-mono text-[0.6875rem] tracking-[0.16em] text-white/70 uppercase">Rides · {{ formatDate(story.ride.date) }}</p>
+      <p class="font-mono text-[0.6875rem] tracking-[0.16em] text-white/70 uppercase">Rides · {{ formatDate(story.ride.date) }}<template v-if="story.ride.rider"> · {{ story.ride.rider.name }}</template></p>
       <h1 class="mt-2 font-display text-3xl leading-tight font-bold tracking-tight sm:text-4xl">{{ story.ride.title }}</h1>
       <div class="mt-3 flex flex-wrap gap-x-5 gap-y-1 font-mono text-sm text-white/80">
         <span>{{ formatKm(story.stats.distanceKm) }} km</span>

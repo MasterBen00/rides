@@ -103,7 +103,8 @@ export async function renderOgImage(story: Story): Promise<Blob> {
   const left = 64
   ctx.fillStyle = '#a4a9c0'
   ctx.font = '500 20px "JetBrains Mono Variable", monospace'
-  ctx.fillText(`RIDES  ·  ${formatDate(story.ride.date).toUpperCase()}`, left, 92)
+  const by = story.ride.rider ? `  ·  BY ${story.ride.rider.name.toUpperCase().slice(0, 20)}` : ''
+  ctx.fillText(`RIDES  ·  ${formatDate(story.ride.date).toUpperCase()}${by}`, left, 92)
 
   ctx.fillStyle = '#eef0f8'
   ctx.font = '700 76px "Bricolage Grotesque Variable", sans-serif'
