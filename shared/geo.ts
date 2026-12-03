@@ -1,14 +1,20 @@
 import type { LatLng } from './types'
 
-const R = 6_371_008.8 // mean Earth radius (m)
+export const EARTH_RADIUS_M = 6_371_008.8
 const rad = (d: number) => (d * Math.PI) / 180
+
+/** Web Mercator northing in degrees, clamped to the map's world extent. */
+export function mercatorY(lat: number): number {
+  const clamped = Math.max(-85.0511287798, Math.min(85.0511287798, lat))
+  return Math.log(Math.tan(Math.PI / 4 + rad(clamped) / 2)) / rad(1)
+}
 
 /** Great-circle distance in metres. */
 export function haversine(a: LatLng, b: LatLng): number {
   const dLat = rad(b.lat - a.lat)
   const dLng = rad(b.lng - a.lng)
   const s = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)))
+  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(s)))
 }
 
 /** Total length of a polyline in metres. */

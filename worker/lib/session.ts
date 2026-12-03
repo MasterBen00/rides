@@ -42,6 +42,11 @@ export async function sha256(s: string): Promise<string> {
   return b64url(await crypto.subtle.digest('SHA-256', enc.encode(s)))
 }
 
+/** An opaque share version may include private settings without making them guessable from the URL. */
+export async function signShareInputs(secret: string, inputs: string): Promise<string> {
+  return b64url(await hmac(secret, `share-image:${inputs}`))
+}
+
 export const isTokenShaped = (s: string) => /^[A-Za-z0-9_-]{43}$/.test(s)
 
 /** Cookie value for a session id. */

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { formatClock, formatDuration, formatKm } from '../../shared/format'
 import { renderMarkdownLite } from '../../shared/markdown'
@@ -7,9 +7,10 @@ import { insertIndexByTime, photoRoute, resolveLocations } from '../../shared/ro
 import { simplifyTo } from '../../shared/geo'
 import { trackStats } from '../../shared/stats'
 import { parseTrack } from '../../shared/track'
-import type { Chapter, LatLng, Photo, PrivacySettings, Ride, RideStatus, TrackPoint } from '../../shared/types'
+import type { Chapter, LatLng, Photo, PrivacySettings, Ride, RideStatus, Story, StoryPhoto, TrackPoint } from '../../shared/types'
 import EditorMap, { type EditorPoint } from '../components/EditorMap.vue'
 import SiteHeader from '../components/SiteHeader.vue'
+import StoryMap from '../components/StoryMap.vue'
 import { api, imgUrl } from '../lib/api'
 import { placeName } from '../lib/geocode'
 import { renderOgImage } from '../lib/og'
@@ -93,9 +94,25 @@ async function saveDetails(): Promise<boolean> {
 
 // ---- order -----------------------------------------------------------------------------------
 let orderTimer: ReturnType<typeof setTimeout> | undefined
+let orderWrite: Promise<boolean> | undefined
 function saveOrder(now = false) {
   clearTimeout(orderTimer)
-  const run = () => api.saveOrder(rideId, items.value.map((i) => (i.kind === 'photo' ? { kind: 'photo', id: i.photo.id } : { kind: 'chapter', id: i.chapter.id }))).catch(fail)
+  const run = () => {
+    orderTimer = undefined
+    const order = items.value.map((i) => i.kind === 'photo'
+      ? { kind: 'photo' as const, id: i.photo.id }
+      : { kind: 'chapter' as const, id: i.chapter.id })
+    orderWrite = Promise.resolve(orderWrite).then(async () => {
+      try {
+        await api.saveOrder(rideId, order)
+        return true
+      } catch (e) {
+        fail(e)
+        return false
+      }
+    })
+    return orderWrite
+  }
   if (now) return run()
   orderTimer = setTimeout(run, 400)
 }
@@ -287,6 +304,17 @@ const mapRoute = computed<LatLng[]>(() => (track.value?.length ? track.value : p
 
 // ---- publish & share ---------------------------------------------------------------------------
 const publishing = ref(false)
+const preparingReview = ref(false)
+const reviewDialog = ref<HTMLDialogElement | null>(null)
+const reviewTarget = ref<Exclude<RideStatus, 'draft'>>('published')
+const review = shallowRef<{ story: Story; shareVersion: string; blob: Blob; url: string } | null>(null)
+const reviewError = ref('')
+const reviewPhotos = computed(() => (review.value?.story.items ?? []).filter((item): item is StoryPhoto => item.kind === 'photo'))
+const reviewPoints = computed(() => reviewPhotos.value.flatMap((photo) => photo.lat != null && photo.lng != null
+  ? [{ id: photo.id, lat: photo.lat, lng: photo.lng, interpolated: photo.locationSource === 'interpolated' }]
+  : []))
+const activeUploads = computed(() => uploader.items.some(({ status }) => status === 'queued' || status === 'processing' || status === 'uploading'))
+const statusBusy = computed(() => publishing.value || preparingReview.value || activeUploads.value || trackBusy.value || savingDetails.value)
 const ogVersion = ref(Date.now())
 const shareUrl = computed(() => (ride.value ? `${location.origin}/r/${ride.value.slug}` : ''))
 const embedCode = computed(() =>
@@ -295,9 +323,9 @@ const embedCode = computed(() =>
     : '',
 )
 
-async function lookupPlaces() {
+async function lookupPlaces(snapshot?: Story) {
   if (!ride.value) return
-  const story = await api.story(ride.value.slug)
+  const story = snapshot ?? (await api.publishReview(rideId)).story
   const pts = story.route.flat()
   const located = story.items.filter((i) => i.kind === 'photo' && i.lat != null) as { lat: number; lng: number }[]
   const first = pts[0] ? { lat: pts[0][1], lng: pts[0][0] } : located[0]
@@ -313,23 +341,71 @@ async function lookupPlaces() {
 
 async function regenerateOg() {
   if (!ride.value) return
-  const story = await api.story(ride.value.slug)
-  await api.uploadOg(rideId, await renderOgImage(story))
+  const { story, shareVersion } = await api.publishReview(rideId)
+  await api.uploadOg(rideId, await renderOgImage(story), shareVersion)
   ogVersion.value = Date.now()
 }
 
-async function setStatus(status: RideStatus) {
-  if (!ride.value) return
+function clearReview() {
+  if (review.value) URL.revokeObjectURL(review.value.url)
+  review.value = null
+  reviewError.value = ''
+}
+
+async function openPublishReview(target: Exclude<RideStatus, 'draft'>) {
+  const dialog = reviewDialog.value
+  if (!ride.value || !dialog || statusBusy.value) return
+  reviewTarget.value = target
+  clearReview()
+  dialog.showModal()
+  preparingReview.value = true
+  try {
+    if (!(await saveDetails())) throw new Error('Save your ride details before reviewing.')
+    let savedOrder = await orderWrite
+    if (orderTimer || savedOrder === false) savedOrder = await saveOrder(true)
+    if (savedOrder === false) throw new Error('Save your photo and chapter order before reviewing.')
+    const { story, shareVersion } = await api.publishReview(rideId)
+    const blob = await renderOgImage(story)
+    if (dialog.open && dialog.isConnected) review.value = { story, shareVersion, blob, url: URL.createObjectURL(blob) }
+  } catch (e) {
+    if (dialog.open) reviewError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    preparingReview.value = false
+  }
+}
+
+async function confirmPublish() {
+  const reviewed = review.value
+  if (!reviewed || statusBusy.value) return
+  const status = reviewTarget.value
+  publishing.value = true
+  reviewError.value = ''
+  try {
+    const latest = await api.publishReview(rideId)
+    if (latest.shareVersion !== reviewed.shareVersion || JSON.stringify(latest.story) !== JSON.stringify(reviewed.story)) {
+      clearReview()
+      throw new Error('Your ride changed during the review. Close this window and review it again.')
+    }
+    if (!form.startPlace || !form.endPlace) await lookupPlaces(latest.story).catch(() => undefined)
+    await api.uploadOg(rideId, reviewed.blob, reviewed.shareVersion)
+    ogVersion.value = Date.now()
+    ride.value = await api.updateRide(rideId, { status })
+    reviewDialog.value?.close()
+    flash(status === 'published' ? 'Published 🎉' : 'Unlisted: link-only')
+  } catch (e) {
+    reviewError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    publishing.value = false
+  }
+}
+
+async function unpublish() {
+  if (!ride.value || statusBusy.value) return
   publishing.value = true
   try {
-    // don't publish over details that failed to save (e.g. a taken slug): keep the error visible
     if (!(await saveDetails())) return
-    if (status !== 'draft') {
-      if (!form.startPlace || !form.endPlace) await lookupPlaces().catch(() => undefined)
-      await regenerateOg().catch((e) => console.warn('OG render failed', e))
-    }
-    ride.value = await api.updateRide(rideId, { status })
-    flash(status === 'draft' ? 'Back to draft' : status === 'published' ? 'Published 🎉' : 'Unlisted: link-only')
+    ride.value = await api.updateRide(rideId, { status: 'draft' })
+    flash('Back to draft')
   } catch (e) {
     fail(e)
   } finally {
@@ -363,6 +439,7 @@ const sourceBadge = (p: Photo) => {
 }
 
 onMounted(load)
+onBeforeUnmount(clearReview)
 </script>
 
 <template>
@@ -381,11 +458,45 @@ onMounted(load)
         </div>
         <div class="flex flex-wrap gap-2">
           <a :href="`/r/${ride.slug}`" target="_blank" class="btn btn-ghost btn-sm">{{ ride.status === 'draft' ? 'Preview' : 'View story' }} ↗</a>
-          <button v-if="ride.status !== 'published'" type="button" class="btn btn-primary btn-sm" :disabled="publishing" @click="setStatus('published')">{{ publishing ? 'Publishing…' : 'Publish' }}</button>
-          <button v-if="ride.status !== 'unlisted'" type="button" class="btn btn-ghost btn-sm" :disabled="publishing" @click="setStatus('unlisted')">Unlisted</button>
-          <button v-if="ride.status !== 'draft'" type="button" class="btn btn-ghost btn-sm" :disabled="publishing" @click="setStatus('draft')">Unpublish</button>
+          <button v-if="ride.status !== 'published'" type="button" class="btn btn-primary btn-sm" :disabled="statusBusy" @click="openPublishReview('published')">Review &amp; publish</button>
+          <button v-if="ride.status !== 'unlisted'" type="button" class="btn btn-ghost btn-sm" :disabled="statusBusy" @click="openPublishReview('unlisted')">Review unlisted</button>
+          <button v-if="ride.status !== 'draft'" type="button" class="btn btn-ghost btn-sm" :disabled="statusBusy" @click="unpublish">Unpublish</button>
         </div>
       </div>
+
+      <dialog
+        ref="reviewDialog"
+        aria-labelledby="publish-review-title"
+        class="card m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-4xl overflow-y-auto p-5 text-fg backdrop:bg-black/70 sm:p-6"
+        @cancel="(event) => { if (publishing) event.preventDefault() }"
+        @close="clearReview"
+      >
+        <h2 id="publish-review-title" class="font-display text-2xl font-bold">Review your ride</h2>
+        <p class="mt-1 text-sm text-muted">{{ reviewTarget === 'published' ? 'Anyone will be able to find this ride.' : 'Anyone with the link will be able to view this ride.' }}</p>
+        <p v-if="preparingReview" class="mt-4 text-sm text-muted" role="status">Preparing the route and share image…</p>
+        <div v-if="review" class="mt-4 grid gap-5 md:grid-cols-2">
+          <section aria-labelledby="public-map-title" class="min-w-0">
+            <h3 id="public-map-title" class="font-semibold">Route and photo locations</h3>
+            <p class="mt-1 text-sm text-muted">{{ reviewPoints.length }} of {{ reviewPhotos.length }} story photos appear on the map.</p>
+            <p v-if="review.story.privacyTrimmed" class="mt-1 text-sm text-muted">Privacy zones remove parts of this route.</p>
+            <div v-if="review.story.route.length || reviewPoints.length" class="mt-2 h-56 overflow-hidden rounded-xl border border-line sm:h-64">
+              <StoryMap :route="review.story.route" :total-km="review.story.totalKm" :points="reviewPoints" :active-id="null" :d="review.story.totalKm" />
+            </div>
+            <p v-else class="mt-2 text-sm text-muted">This story has no visible route or photo locations.</p>
+          </section>
+          <section aria-labelledby="share-preview-title" class="min-w-0">
+            <h3 id="share-preview-title" class="font-semibold">Share image</h3>
+            <img :src="review.url" alt="Share image with the ride title, stats and visible route" class="mt-2 w-full rounded-xl border border-line" />
+          </section>
+        </div>
+        <p v-if="reviewError" class="mt-4 text-sm text-danger" role="alert">{{ reviewError }}</p>
+        <div class="mt-5 flex flex-wrap justify-end gap-2">
+          <button type="button" class="btn btn-ghost btn-sm" autofocus :disabled="publishing" @click="reviewDialog?.close()">Cancel</button>
+          <button type="button" class="btn btn-primary btn-sm" :disabled="!review || statusBusy" @click="confirmPublish">
+            {{ publishing ? 'Saving…' : reviewTarget === 'published' ? 'Publish ride' : 'Share as unlisted' }}
+          </button>
+        </div>
+      </dialog>
 
       <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)]">
         <!-- ===== left column ===== -->

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
+import { mercatorY } from '../../shared/geo'
 import type { RouteVertex } from '../../shared/types'
 
 /** Tiny static drawing of a route (cards, embed). */
@@ -9,15 +10,14 @@ const gid = `rsvg-${useId()}`
 const paths = computed(() => {
   const pts = props.route.flat()
   if (pts.length < 2) return []
-  const py = (lat: number) => (Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) * 180) / Math.PI
   const xs = pts.map((p) => p[0])
-  const ys = pts.map((p) => py(p[1]))
+  const ys = pts.map((p) => mercatorY(p[1]))
   const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys)
   const k = 90 / Math.max(maxX - minX, maxY - minY, 1e-9)
   const ox = (100 - (maxX - minX) * k) / 2
   const oy = (100 - (maxY - minY) * k) / 2
   return props.route.map((seg) =>
-    seg.map((p, i) => `${i ? 'L' : 'M'}${(ox + (p[0] - minX) * k).toFixed(2)} ${(oy + (maxY - py(p[1])) * k).toFixed(2)}`).join(''),
+    seg.map((p, i) => `${i ? 'L' : 'M'}${(ox + (p[0] - minX) * k).toFixed(2)} ${(oy + (maxY - mercatorY(p[1])) * k).toFixed(2)}`).join(''),
   )
 })
 </script>

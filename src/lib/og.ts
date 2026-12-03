@@ -1,4 +1,5 @@
 import { formatDate, formatDuration, formatKm } from '../../shared/format'
+import { mercatorY } from '../../shared/geo'
 import type { Story } from '../../shared/types'
 import { imgUrl } from './api'
 
@@ -13,8 +14,6 @@ function loadImage(src: string): Promise<HTMLImageElement> {
     img.src = src
   })
 }
-
-const mercY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))
 
 /**
  * Renders the 1200×630 share image in the browser (cover photo + title + stats + route), so the
@@ -65,14 +64,13 @@ export async function renderOgImage(story: Story): Promise<Blob> {
   if (pts.length > 1) {
     const box = { x: 760, y: 70, w: 380, h: 300 }
     // Web-Mercator, both axes in "degrees"
-    const py = (lat: number) => (mercY(lat) * 180) / Math.PI
     const xs = pts.map((p) => p[0])
-    const ys = pts.map((p) => py(p[1]))
+    const ys = pts.map((p) => mercatorY(p[1]))
     const minX = Math.min(...xs), maxX = Math.max(...xs)
     const minY = Math.min(...ys), maxY = Math.max(...ys)
     const k = Math.min(box.w / Math.max(1e-9, maxX - minX), box.h / Math.max(1e-9, maxY - minY))
     const sx = (lng: number) => box.x + box.w / 2 + (lng - (minX + maxX) / 2) * k
-    const sy = (lat: number) => box.y + box.h / 2 - (py(lat) - (minY + maxY) / 2) * k
+    const sy = (lat: number) => box.y + box.h / 2 - (mercatorY(lat) - (minY + maxY) / 2) * k
     const lg = ctx.createLinearGradient(sx(pts[0]![0]), sy(pts[0]![1]), sx(pts[pts.length - 1]![0]), sy(pts[pts.length - 1]![1]))
     lg.addColorStop(0, '#7c6cff')
     lg.addColorStop(0.5, '#5b8cff')

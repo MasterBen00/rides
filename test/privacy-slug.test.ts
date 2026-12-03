@@ -31,6 +31,15 @@ describe('privacy zones', () => {
     expect(segs).toHaveLength(2)
     expect(segs.flat().every((p) => !insideAnyZone(p, [mid], 'x'))).toBe(true)
   })
+  it('omits a crossing edge whose endpoints are both outside the zone', () => {
+    const sparse = [-0.02, -0.01, 0.01, 0.02].map((d) => ({ lat: home.lat, lng: home.lng + d }))
+    expect(sparse.every((p) => !insideAnyZone(p, [home], 'x'))).toBe(true)
+    expect(trimRoute(sparse, [home], 'x')).toEqual([sparse.slice(0, 2), sparse.slice(2)])
+  })
+  it('keeps a nearby edge that misses the privacy zone', () => {
+    const nearby = [-0.01, 0.01].map((d) => ({ lat: home.lat + 0.01, lng: home.lng + d }))
+    expect(trimRoute(nearby, [home], 'x')).toEqual([nearby])
+  })
   it('no zones → route unchanged', () => {
     expect(trimRoute(route, [], 'x')).toEqual([route])
   })

@@ -2,15 +2,18 @@ import { Hono, type Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { stripMarkdownLite } from '../shared/markdown'
 import { slugify, uniqueSlug } from '../shared/slug'
-import { buildStory, heatPoints, rideCard } from '../shared/story'
+import { buildStory, heatPoints, pickCover, rideCard } from '../shared/story'
 import { formatKm } from '../shared/format'
 import {
   VARIANT_SIZES,
   type AdminRideSummary,
   type AdminUserSummary,
   type PrivacySettings,
+  type Ride,
+  type RiderRef,
   type RiderProfile,
   type RidesIndex,
+  type TrackPoint,
   type User,
 } from '../shared/types'
 import { SESSION_TTL_MS, createLoginLink, createSession, deleteSession, deleteUserSessions, pruneAuth, redeemLoginLink, sessionUser } from './auth'
@@ -46,7 +49,7 @@ import {
 } from './db'
 import { checkImage } from './lib/image'
 import { injectMeta, storyDescription } from './meta'
-import { checkPassword, signSessionId, verifySessionCookie } from './lib/session'
+import { checkPassword, sha256, signSessionId, signShareInputs, verifySessionCookie } from './lib/session'
 import {
   validateChapter,
   validateNewRider,
@@ -282,6 +285,15 @@ app.get('/api/admin/rides/:id', async (c) => {
   return c.json({ ride: found.ride, photos, chapters, track: found.track })
 })
 
+app.get('/api/admin/rides/:id/publish-review', async (c) => {
+  const user = me(c)
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), user.id, true)
+  if (!found) return notFound(c)
+  const rider = { handle: user.handle, name: user.displayName }
+  const { story, shareVersion } = await buildPublicStory(c.env, found.ride, found.track, user.id, rider)
+  return c.json({ story, shareVersion }, 200, { 'cache-control': 'private, no-store' })
+})
+
 app.patch('/api/admin/rides/:id', async (c) => {
   const found = await getOwnRide(c.env.DB, c.req.param('id'), me(c).id)
   if (!found) return notFound(c)
@@ -388,16 +400,23 @@ app.put('/api/admin/rides/:id/order', async (c) => {
 
 /** Share image (1200×630) rendered in the editor's canvas. */
 app.put('/api/admin/rides/:id/og', async (c) => {
-  const found = await getOwnRide(c.env.DB, c.req.param('id'), me(c).id)
+  const user = me(c)
+  const found = await getOwnRide(c.env.DB, c.req.param('id'), user.id, true)
   if (!found) return notFound(c)
   const bytes = new Uint8Array(await c.req.arrayBuffer())
   if (bytes.length > MAX_OG_BYTES) return c.json({ error: 'Image too large' }, 413)
   const check = checkImage(bytes)
   if (!check.ok) return c.json({ error: check.error }, 415)
-  const key = `og/${found.ride.id}/${Date.now()}.${check.type === 'image/webp' ? 'webp' : 'jpg'}`
+  const reviewed = c.req.query('version')
+  if (reviewed) {
+    const { shareVersion } = await buildPublicStory(c.env, found.ride, found.track, user.id, { handle: user.handle, name: user.displayName })
+    if (reviewed !== shareVersion) return c.json({ error: 'The ride changed. Review it again.' }, 409)
+  }
+  const filename = `${newId()}.${check.type === 'image/webp' ? 'webp' : 'jpg'}`
+  const key = `og/${found.ride.id}/${reviewed ? `${reviewed}/` : ''}${filename}`
   await c.env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: check.type, cacheControl: IMMUTABLE } })
-  if (found.ride.ogKey) await c.env.PHOTOS.delete(found.ride.ogKey)
   await c.env.DB.prepare('UPDATE rides SET og_key = ?, updated_at = ? WHERE id = ?').bind(key, Date.now(), found.ride.id).run()
+  if (found.ride.ogKey && found.ride.ogKey !== key) await c.env.PHOTOS.delete(found.ride.ogKey)
   return c.json({ ok: true, key })
 })
 
@@ -638,24 +657,39 @@ app.delete('/api/admin/users/:id', async (c) => {
 // Public API
 // =================================================================================================
 
+async function buildPublicStory(env: Env, ride: Ride, track: TrackPoint[] | null, userId: string, rider: RiderRef) {
+  const [photos, chapters, privacy] = await Promise.all([photosFor(env.DB, ride.id), chaptersFor(env.DB, ride.id), getPrivacy(env.DB, userId)])
+  const story = buildStory({ ride, photos, chapters, track, privacy, rider })
+  // Stored images can outlive the route or photo that was approved. Bind them to the
+  // render inputs and active zone geometry, independently of status and place-name updates.
+  const zones = privacy.enabled ? privacy.zones.map(({ id, lat, lng, radiusM }) => [id, lat, lng, radiusM]) : []
+  const photoLocations = story.items.flatMap((item) => item.kind === 'photo' ? [[item.id, item.lat, item.lng]] : [])
+  const inputs = [ride.title, ride.subtitle, ride.date, rider.name, story.ride.cover, story.stats, story.route, photoLocations]
+  const version = env.SESSION_SECRET
+    ? await signShareInputs(env.SESSION_SECRET, JSON.stringify([inputs, zones]))
+    : await sha256(JSON.stringify(inputs))
+  const shareVersion = `route-v2-${version}`
+  // Preexisting images have no matching version. Fall back to the current visible cover.
+  const shareKey = ride.ogKey?.startsWith(`og/${ride.id}/${shareVersion}/`) ? ride.ogKey : null
+  story.ride.hasOg = shareKey !== null
+  story.ride.ogVersion = shareKey ? `${shareVersion}-${shareKey.split('/').pop()}` : shareVersion
+  return { story, shareVersion, shareKey }
+}
+
 async function loadStory(c: Context<AppEnv>, slug: string) {
   const found = await getRideBySlug(c.env.DB, slug, true)
   if (!found) return null
   // drafts: only their own rider can preview them
   if (found.ride.status === 'draft' && (await currentUser(c))?.id !== found.userId) return null
-  const [photos, chapters, privacy] = await Promise.all([
-    photosFor(c.env.DB, found.ride.id),
-    chaptersFor(c.env.DB, found.ride.id),
-    getPrivacy(c.env.DB, found.userId),
-  ])
-  return { ride: found.ride, rider: found.rider, story: buildStory({ ride: found.ride, photos, chapters, track: found.track, privacy, rider: found.rider }) }
+  const { story } = await buildPublicStory(c.env, found.ride, found.track, found.userId, found.rider)
+  return { ride: found.ride, rider: found.rider, story }
 }
 
 app.get('/api/rides/:slug', async (c) => {
   const loaded = await loadStory(c, c.req.param('slug'))
   if (!loaded) return notFound(c)
   const cacheable = loaded.ride.status === 'published'
-  return c.json(loaded.story, 200, { 'cache-control': cacheable ? 'public, max-age=60' : 'private, no-store' })
+  return c.json(loaded.story, 200, { 'cache-control': cacheable ? 'public, no-cache' : 'private, no-store' })
 })
 
 /** Cards, totals and heatmap for a list of published rides, each with its own rider's privacy zones. */
@@ -664,11 +698,12 @@ async function collection(db: D1Database, list: Awaited<ReturnType<typeof publis
   const out = { rides: [] as RidesIndex['rides'], totalKm: 0, totalPhotos: 0, heat: [] as RidesIndex['heat'] }
   for (const { ride, track, userId, rider } of list) {
     const p = photos.get(ride.id) ?? []
-    const story = buildStory({ ride, photos: p, chapters: [], track, privacy: privacy.get(userId) as PrivacySettings, rider })
+    const settings = privacy.get(userId) as PrivacySettings
+    const story = buildStory({ ride, photos: p, chapters: [], track, privacy: settings, rider })
     out.rides.push(rideCard(ride, p, story.stats.distanceKm, rider))
     out.totalKm += story.stats.distanceKm
     out.totalPhotos += story.stats.photoCount
-    if (out.heat.length < 20_000) out.heat.push(...heatPoints(story.route, 200))
+    if (out.heat.length < 20_000) out.heat.push(...heatPoints(story.route, 200, settings.enabled ? { zones: settings.zones, salt: ride.id } : undefined))
   }
   out.totalKm = Math.round(out.totalKm * 10) / 10
   return out
@@ -689,7 +724,7 @@ app.get('/api/rides', async (c) => {
     ...col,
     riders: [...riders.values()].map((r) => ({ ...r, km: Math.round(r.km * 10) / 10 })).sort((a, b) => b.km - a.km || b.rides - a.rides || a.name.localeCompare(b.name)),
   }
-  return c.json(out, 200, { 'cache-control': 'public, max-age=60' })
+  return c.json(out, 200, { 'cache-control': 'public, no-cache' })
 })
 
 async function loadProfile(c: Context<AppEnv>, handle: string): Promise<RiderProfile | null> {
@@ -702,7 +737,7 @@ async function loadProfile(c: Context<AppEnv>, handle: string): Promise<RiderPro
 app.get('/api/users/:handle', async (c) => {
   const profile = await loadProfile(c, c.req.param('handle'))
   if (!profile) return notFound(c)
-  return c.json(profile, 200, { 'cache-control': 'public, max-age=60' })
+  return c.json(profile, 200, { 'cache-control': 'public, no-cache' })
 })
 
 // =================================================================================================
@@ -744,21 +779,22 @@ app.get('/img/:id/:size', async (c) => {
 /** Share image: the stored OG render, else the cover photo. */
 app.get('/og/:file', async (c) => {
   const slug = c.req.param('file').replace(/\.(jpg|webp)$/, '')
-  const found = await getRideBySlug(c.env.DB, slug)
+  const found = await getRideBySlug(c.env.DB, slug, true)
   if (!found || found.ride.status === 'draft') return c.notFound()
   if (found.ride.ogKey) {
-    const obj = await c.env.PHOTOS.get(found.ride.ogKey)
+    const { shareKey } = await buildPublicStory(c.env, found.ride, found.track, found.userId, found.rider)
+    const obj = shareKey ? await c.env.PHOTOS.get(shareKey) : null
     if (obj) {
       const headers = new Headers()
       obj.writeHttpMetadata(headers)
-      headers.set('cache-control', 'public, max-age=3600')
+      headers.set('cache-control', 'public, no-cache')
       return new Response(obj.body, { headers })
     }
   }
   const photos = await photosFor(c.env.DB, found.ride.id)
-  const cover = photos.find((p) => p.id === found.ride.coverPhotoId && !p.hidden && p.variants.length) ?? photos.find((p) => !p.hidden && p.variants.length)
-  if (cover) return c.redirect(`/img/${cover.id}/1280`, 302)
-  return c.redirect('/og-default.jpg', 302)
+  const cover = pickCover(found.ride, photos)
+  c.header('cache-control', 'public, no-cache')
+  return c.redirect(cover ? `/img/${cover.id}/1280` : '/og-default.jpg', 302)
 })
 
 // =================================================================================================
@@ -783,7 +819,7 @@ async function ridePage(c: Context<AppEnv>, embed: boolean) {
   const description = storyDescription(story)
   const url = `${base}/r/${ride.slug}`
   const profileUrl = `${base}/u/${rider.handle}`
-  const image = story.ride.cover || ride.ogKey ? `${base}/og/${ride.slug}.jpg?v=${ride.updatedAt}` : `${base}/og-default.jpg`
+  const image = story.ride.cover || story.ride.hasOg ? `${base}/og/${ride.slug}.jpg?v=${story.ride.ogVersion}` : `${base}/og-default.jpg`
   return injectMeta(
     shell,
     {
@@ -830,14 +866,14 @@ app.get('/u/:handle', async (c) => {
   const n = profile.rides.length
   const stats = `${n} ride${n === 1 ? '' : 's'} · ${formatKm(profile.totalKm)} km · ${profile.totalPhotos} photos`
   const description = (rider.bio ? `${rider.bio} — ${stats}` : `Motorbike rides by ${rider.name}, told as photo stories: ${stats}.`).slice(0, 300)
-  const latest = profile.rides.find((r) => r.cover)
+  const cover = profile.rides.find((r) => r.cover)?.cover
   return injectMeta(
     shell,
     {
       title: `${rider.name} · Rides`,
       description,
       url: `${base}/u/${rider.handle}`,
-      image: latest ? `${base}/og/${latest.slug}.jpg` : `${base}/og-default.jpg`,
+      image: cover ? `${base}/img/${cover.id}/1280` : `${base}/og-default.jpg`,
       imageAlt: `Rides by ${rider.name}`,
       type: 'profile',
       author: rider.name,

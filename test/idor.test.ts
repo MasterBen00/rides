@@ -10,6 +10,7 @@ type Seeded = Awaited<ReturnType<H['seedRide']>>
 /** Every admin route that addresses a ride, photo or chapter by id. */
 const routes = (v: Seeded, send: H['send']): [string, string, Init][] => [
   ['get ride', `/api/admin/rides/${v.rideId}`, {}],
+  ['get publish review', `/api/admin/rides/${v.rideId}/publish-review`, {}],
   ['patch ride', `/api/admin/rides/${v.rideId}`, send('PATCH', { title: 'pwned', status: 'published' })],
   ['delete ride', `/api/admin/rides/${v.rideId}`, send('DELETE')],
   ['put track', `/api/admin/rides/${v.rideId}/track`, send('PUT', { name: 'x', points: [{ lat: 1, lng: 1 }, { lat: 1.1, lng: 1.1 }], stats: { distanceKm: 1 } })],
@@ -108,6 +109,57 @@ describe('IDOR: admin routes only reach your own resources', () => {
     expect((await h.call(`/img/${ownerRide.photoId}/480`, { cookie: owner })).status).toBe(200)
     expect((await h.call(`/img/${ownerRide.photoId}/480`, { cookie: rider.cookie })).status).toBe(404)
     expect((await h.call(`/img/${ownerRide.photoId}/480`)).status).toBe(404)
+  })
+
+  it('previews the same zone-trimmed geometry and photo locations as the story', async () => {
+    const { h, owner, ownerRide } = await setup()
+    const center = { lat: 23.7, lng: 90.4 }
+    await h.json('/api/admin/settings/privacy', h.send('PUT', { enabled: true, zones: [{ ...center, radiusM: 500, label: 'Private' }] }, owner))
+    const points = [-0.02, -0.01, 0.01, 0.02].map((d) => ({ ...center, lng: center.lng + d }))
+    await h.json(`/api/admin/rides/${ownerRide.rideId}/track`, h.send('PUT', { name: 'test.gpx', points, stats: { distanceKm: 4 } }, owner))
+    const response = await h.call(`/api/admin/rides/${ownerRide.rideId}/publish-review`, { cookie: owner })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
+    const { story } = await response.json() as { story: { route: unknown[][]; items: unknown[] } }
+    expect(story.route.map((segment) => segment.length)).toEqual([2, 2])
+    expect(story.items).toContainEqual(expect.objectContaining({ id: ownerRide.photoId, lat: null, lng: null }))
+    expect(story).toEqual(await h.json(`/api/rides/${ownerRide.slug}`, { cookie: owner }))
+  })
+
+  it('uses the cover in place of a stale share image after privacy zones change', async () => {
+    const { h, owner, ownerRide } = await setup()
+    const publication = `/api/admin/rides/${ownerRide.rideId}`
+    const image = `/og/${ownerRide.slug}.jpg`
+    const editPrivacy = (radiusM: number) => h.json('/api/admin/settings/privacy', h.send('PUT', {
+      enabled: true, zones: [{ id: 'private', label: 'Private', lat: 23.7, lng: 90.4, radiusM }],
+    }, owner))
+
+    await editPrivacy(500)
+    const { shareVersion } = await h.json<{ shareVersion: string }>(`${publication}/publish-review`, { cookie: owner })
+    expect((await h.call(`${publication}/og?version=${shareVersion}`, { method: 'PUT', raw: webp(80), cookie: owner })).status).toBe(200)
+    await h.json(publication, h.send('PATCH', { status: 'published' }, owner))
+    expect((await h.call(image)).status).toBe(200)
+    const before = await h.json<{ ride: { ogVersion: string } }>(`/api/rides/${ownerRide.slug}`)
+
+    await editPrivacy(1000)
+    expect((await h.call(`${publication}/og?version=${shareVersion}`, { method: 'PUT', raw: webp(80), cookie: owner })).status).toBe(409)
+    expect((await h.call(image)).headers.get('location')).toBe(`/img/${ownerRide.photoId}/1280`)
+    const after = await h.json<{ ride: { ogVersion: string; hasOg: boolean } }>(`/api/rides/${ownerRide.slug}`)
+    expect(after.ride.ogVersion).not.toBe(before.ride.ogVersion)
+    expect(after.ride.hasOg).toBe(false)
+  })
+
+  it('stops serving a stored share image when its cover photo is hidden', async () => {
+    const { h, owner, ownerRide } = await setup()
+    const publication = `/api/admin/rides/${ownerRide.rideId}`
+    const image = `/og/${ownerRide.slug}.jpg`
+    const { shareVersion } = await h.json<{ shareVersion: string }>(`${publication}/publish-review`, { cookie: owner })
+    await h.call(`${publication}/og?version=${shareVersion}`, { method: 'PUT', raw: webp(80), cookie: owner })
+    await h.json(publication, h.send('PATCH', { status: 'published' }, owner))
+    expect((await h.call(image)).status).toBe(200)
+
+    await h.json(`/api/admin/photos/${ownerRide.photoId}`, h.send('PATCH', { hidden: true }, owner))
+    expect((await h.call(image)).headers.get('location')).toBe('/og-default.jpg')
   })
 
   it('riders cannot use any owner-only rider management route', async () => {

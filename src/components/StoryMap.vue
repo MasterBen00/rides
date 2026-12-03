@@ -48,6 +48,7 @@ function addLayers(m: MlMap) {
   // faint full route underneath, so you can see where the ride is going
   m.addSource('route-all', {
     type: 'geojson',
+    tolerance: 0, // Simplification can shortcut across a private area.
     data: { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: props.route.map((s) => s.map((v) => [v[0], v[1]])) } },
   })
   m.addLayer({
@@ -60,6 +61,7 @@ function addLayers(m: MlMap) {
   props.route.forEach((seg, i) => {
     m.addSource(`seg-${i}`, {
       type: 'geojson',
+      tolerance: 0,
       lineMetrics: true,
       data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: seg.map((v) => [v[0], v[1]]) } },
     })

@@ -7,6 +7,7 @@ import type {
   LatLng,
   Photo,
   PrivacySettings,
+  PrivacyZone,
   PublicRideCard,
   Ride,
   RiderRef,
@@ -70,9 +71,12 @@ export function buildStory({ ride, photos, chapters, track, privacy, rider = nul
     : photoRoute(vis, located).map((p) => ({ ...p, ele: null }))
   const cum = cumulative(full)
   const totalKm = round((cum[cum.length - 1] ?? 0) / 1000, 3)
-  const vertices = full.map((p, i) => ({ lat: p.lat, lng: p.lng, v: [round(p.lng, 6), round(p.lat, 6), round(cum[i]! / 1000, 4), p.ele == null ? null : round(p.ele, 1)] as RouteVertex }))
+  const vertices = full.map((p, i) => {
+    const lat = round(p.lat, 6), lng = round(p.lng, 6)
+    return { lat, lng, v: [lng, lat, round(cum[i]! / 1000, 4), p.ele == null ? null : round(p.ele, 1)] as RouteVertex }
+  })
   const segments = trimRoute(vertices, zones, salt).map((s) => s.map((x) => x.v))
-  const visibleKm = segments.reduce((sum, s) => sum + (s[s.length - 1]![2] - s[0]![2]), 0)
+  const visibleEdges = segments.reduce((sum, s) => sum + s.length - 1, 0)
 
   // ---- story items ---------------------------------------------------------------------------
   type Pos = { kind: 'photo'; p: Photo } | { kind: 'chapter'; c: Chapter }
@@ -97,7 +101,8 @@ export function buildStory({ ride, photos, chapters, track, privacy, rider = nul
     if (o.kind === 'chapter') return { kind: 'chapter', id: o.c.id, title: o.c.title, body: o.c.body, d: ds[i]! }
     const p = o.p
     const loc = located.get(p.id)
-    const hide = !loc || insideAnyZone(loc, zones, salt)
+    const position = loc ? { lat: round(loc.lat, 5), lng: round(loc.lng, 5) } : null
+    const hide = !loc || !position || insideAnyZone(loc, zones, salt) || insideAnyZone(position, zones, salt)
     return {
       kind: 'photo',
       id: p.id,
@@ -109,8 +114,8 @@ export function buildStory({ ride, photos, chapters, track, privacy, rider = nul
       variants: p.variants,
       takenAt: p.takenAt,
       camera: p.camera,
-      lat: hide ? null : round(loc.lat, 5),
-      lng: hide ? null : round(loc.lng, 5),
+      lat: hide ? null : position.lat,
+      lng: hide ? null : position.lng,
       locationSource: hide ? null : loc.source,
       d: ds[i]!,
     }
@@ -152,19 +157,21 @@ export function buildStory({ ride, photos, chapters, track, privacy, rider = nul
     totalKm,
     items,
     elevation,
-    privacyTrimmed: zones.length > 0 && visibleKm < totalKm - 0.01,
+    privacyTrimmed: zones.length > 0 && visibleEdges < full.length - 1,
   }
 }
 
 /** Points roughly every `stepM` metres along the visible route, for the all-rides heatmap. */
-export function heatPoints(route: RouteVertex[][], stepM = 250): [number, number][] {
+export function heatPoints(route: RouteVertex[][], stepM = 250, privacy?: { zones: PrivacyZone[]; salt: string }): [number, number][] {
   const out: [number, number][] = []
   for (const seg of route) {
     let acc = stepM
     for (let i = 0; i < seg.length; i++) {
       if (i > 0) acc += haversine({ lng: seg[i - 1]![0], lat: seg[i - 1]![1] }, { lng: seg[i]![0], lat: seg[i]![1] })
       if (acc >= stepM) {
-        out.push([round(seg[i]![0], 4), round(seg[i]![1], 4)])
+        const lng = round(seg[i]![0], 4), lat = round(seg[i]![1], 4)
+        if (privacy && insideAnyZone({ lat, lng }, privacy.zones, privacy.salt)) continue
+        out.push([lng, lat])
         acc = 0
       }
     }

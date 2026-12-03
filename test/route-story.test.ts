@@ -146,6 +146,10 @@ describe('buildStory', () => {
     expect(s.elevation).toHaveLength(20)
     expect(heatPoints(s.route, 1000).length).toBeGreaterThan(10)
   })
+
+  it('keeps the heatmap at four decimal places', () => {
+    expect(heatPoints([[[90.407412, 23.710412, 0, null], [90.4084, 23.7114, 0.1, null]]], 2000)).toEqual([[90.4074, 23.7104]])
+  })
 })
 
 describe('renderMarkdownLite', () => {

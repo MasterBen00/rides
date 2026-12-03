@@ -63,13 +63,15 @@ export const api = {
   rides: () => req<{ rides: AdminRideSummary[] }>('GET', '/api/admin/rides'),
   createRide: (r: { title: string; date: string; subtitle?: string; bike?: string }) => req<{ id: string; slug: string }>('POST', '/api/admin/rides', r),
   ride: (id: string) => req<AdminRideDetail>('GET', `/api/admin/rides/${id}`),
+  publishReview: (id: string) => req<{ story: Story; shareVersion: string }>('GET', `/api/admin/rides/${id}/publish-review`),
   updateRide: (id: string, patch: Partial<Pick<Ride, 'title' | 'subtitle' | 'date' | 'bike' | 'status' | 'slug' | 'coverPhotoId' | 'startPlace' | 'endPlace'>>) =>
     req<Ride>('PATCH', `/api/admin/rides/${id}`, patch),
   deleteRide: (id: string) => req<{ ok: true }>('DELETE', `/api/admin/rides/${id}`),
   saveTrack: (id: string, t: { name: string; points: TrackPoint[]; stats: TrackStats }) => req<{ ok: true }>('PUT', `/api/admin/rides/${id}/track`, t),
   deleteTrack: (id: string) => req<{ ok: true }>('DELETE', `/api/admin/rides/${id}/track`),
   saveOrder: (id: string, items: { kind: 'photo' | 'chapter'; id: string }[]) => req<{ ok: true }>('PUT', `/api/admin/rides/${id}/order`, { items }),
-  uploadOg: (id: string, blob: Blob) => req<{ ok: true }>('PUT', `/api/admin/rides/${id}/og`, undefined, { body: blob, type: blob.type }),
+  uploadOg: (id: string, blob: Blob, shareVersion: string) =>
+    req<{ ok: true }>('PUT', `/api/admin/rides/${id}/og?version=${encodeURIComponent(shareVersion)}`, undefined, { body: blob, type: blob.type }),
 
   createPhoto: (rideId: string, meta: Record<string, unknown>) => req<Photo>('POST', `/api/admin/rides/${rideId}/photos`, meta),
   photo: (id: string) => req<Photo>('GET', `/api/admin/photos/${id}`),
