@@ -9,6 +9,7 @@ import {
   type AdminRideSummary,
   type AdminUserSummary,
   type PrivacySettings,
+  type PublishVisibility,
   type Ride,
   type RiderRef,
   type RiderProfile,
@@ -290,8 +291,8 @@ app.get('/api/admin/rides/:id/publish-review', async (c) => {
   const found = await getOwnRide(c.env.DB, c.req.param('id'), user.id, true)
   if (!found) return notFound(c)
   const rider = { handle: user.handle, name: user.displayName }
-  const { story, shareVersion } = await buildPublicStory(c.env, found.ride, found.track, user.id, rider)
-  return c.json({ story, shareVersion }, 200, { 'cache-control': 'private, no-store' })
+  const { story, shareVersion, visibility } = await buildPublicStory(c.env, found.ride, found.track, user.id, rider, true)
+  return c.json({ story, shareVersion, visibility }, 200, { 'cache-control': 'private, no-store' })
 })
 
 app.patch('/api/admin/rides/:id', async (c) => {
@@ -657,9 +658,10 @@ app.delete('/api/admin/users/:id', async (c) => {
 // Public API
 // =================================================================================================
 
-async function buildPublicStory(env: Env, ride: Ride, track: TrackPoint[] | null, userId: string, rider: RiderRef) {
+async function buildPublicStory(env: Env, ride: Ride, track: TrackPoint[] | null, userId: string, rider: RiderRef, editorReview = false) {
   const [photos, chapters, privacy] = await Promise.all([photosFor(env.DB, ride.id), chaptersFor(env.DB, ride.id), getPrivacy(env.DB, userId)])
-  const story = buildStory({ ride, photos, chapters, track, privacy, rider })
+  let visibility: PublishVisibility | undefined
+  const story = buildStory({ ride, photos, chapters, track, privacy, rider }, editorReview ? (review) => { visibility = review } : undefined)
   // Stored images can outlive the route or photo that was approved. Bind them to the
   // render inputs and active zone geometry, independently of status and place-name updates.
   const zones = privacy.enabled ? privacy.zones.map(({ id, lat, lng, radiusM }) => [id, lat, lng, radiusM]) : []
@@ -673,7 +675,7 @@ async function buildPublicStory(env: Env, ride: Ride, track: TrackPoint[] | null
   const shareKey = ride.ogKey?.startsWith(`og/${ride.id}/${shareVersion}/`) ? ride.ogKey : null
   story.ride.hasOg = shareKey !== null
   story.ride.ogVersion = shareKey ? `${shareVersion}-${shareKey.split('/').pop()}` : shareVersion
-  return { story, shareVersion, shareKey }
+  return { story, shareVersion, shareKey, visibility }
 }
 
 async function loadStory(c: Context<AppEnv>, slug: string) {

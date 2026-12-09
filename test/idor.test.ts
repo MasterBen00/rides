@@ -120,10 +120,17 @@ describe('IDOR: admin routes only reach your own resources', () => {
     const response = await h.call(`/api/admin/rides/${ownerRide.rideId}/publish-review`, { cookie: owner })
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('private, no-store')
-    const { story } = await response.json() as { story: { route: unknown[][]; items: unknown[] } }
+    const { story, visibility } = await response.json() as {
+      story: { route: unknown[][]; items: unknown[] }
+      visibility: { hiddenRoute: [number, number][][]; hiddenPins: { id: string; lat: number; lng: number }[] }
+    }
     expect(story.route.map((segment) => segment.length)).toEqual([2, 2])
     expect(story.items).toContainEqual(expect.objectContaining({ id: ownerRide.photoId, lat: null, lng: null }))
+    expect(visibility.hiddenRoute).toEqual([[[90.39, 23.7], [90.41, 23.7]]])
+    expect(visibility.hiddenPins).toContainEqual(expect.objectContaining({ id: ownerRide.photoId, ...center }))
     expect(story).toEqual(await h.json(`/api/rides/${ownerRide.slug}`, { cookie: owner }))
+    await h.json(`/api/admin/rides/${ownerRide.rideId}`, h.send('PATCH', { status: 'published' }, owner))
+    expect(await h.json(`/api/rides/${ownerRide.slug}`)).not.toHaveProperty('visibility')
   })
 
   it('uses the cover in place of a stale share image after privacy zones change', async () => {

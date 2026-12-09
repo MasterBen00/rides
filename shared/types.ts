@@ -116,6 +116,12 @@ export interface AdminRideDetail {
 /** One vertex of the public route: [lng, lat, distance along the full route in km, elevation or null]. */
 export type RouteVertex = [number, number, number, number | null]
 
+/** Editor-only geometry used to highlight what the sharing projection removes. */
+export interface PublishVisibility {
+  hiddenRoute: [number, number][][]
+  hiddenPins: Array<LatLng & { id: string }>
+}
+
 export interface StoryPhoto {
   kind: 'photo'
   id: string

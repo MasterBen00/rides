@@ -7,7 +7,7 @@ import { insertIndexByTime, photoRoute, resolveLocations } from '../../shared/ro
 import { simplifyTo } from '../../shared/geo'
 import { trackStats } from '../../shared/stats'
 import { parseTrack } from '../../shared/track'
-import type { Chapter, LatLng, Photo, PrivacySettings, Ride, RideStatus, Story, StoryPhoto, TrackPoint } from '../../shared/types'
+import type { Chapter, LatLng, Photo, PrivacySettings, PublishVisibility, Ride, RideStatus, Story, StoryPhoto, TrackPoint } from '../../shared/types'
 import EditorMap, { type EditorPoint } from '../components/EditorMap.vue'
 import SiteHeader from '../components/SiteHeader.vue'
 import StoryMap from '../components/StoryMap.vue'
@@ -307,12 +307,19 @@ const publishing = ref(false)
 const preparingReview = ref(false)
 const reviewDialog = ref<HTMLDialogElement | null>(null)
 const reviewTarget = ref<Exclude<RideStatus, 'draft'>>('published')
-const review = shallowRef<{ story: Story; shareVersion: string; blob: Blob; url: string } | null>(null)
+const review = shallowRef<{ story: Story; shareVersion: string; visibility?: PublishVisibility; blob: Blob; url: string } | null>(null)
+const showHiddenInReview = ref(false)
 const reviewError = ref('')
 const reviewPhotos = computed(() => (review.value?.story.items ?? []).filter((item): item is StoryPhoto => item.kind === 'photo'))
 const reviewPoints = computed(() => reviewPhotos.value.flatMap((photo) => photo.lat != null && photo.lng != null
   ? [{ id: photo.id, lat: photo.lat, lng: photo.lng, interpolated: photo.locationSource === 'interpolated' }]
   : []))
+const hiddenRoute = computed(() => review.value?.visibility?.hiddenRoute ?? [])
+const hiddenPins = computed(() => review.value?.visibility?.hiddenPins ?? [])
+const hiddenPhotoIds = computed(() => new Set(hiddenPins.value.map((point) => point.id)))
+const hiddenReviewPhotos = computed(() => reviewPhotos.value.flatMap((photo, index) =>
+  hiddenPhotoIds.value.has(photo.id) ? [{ photo, index }] : [],
+))
 const activeUploads = computed(() => uploader.items.some(({ status }) => status === 'queued' || status === 'processing' || status === 'uploading'))
 const statusBusy = computed(() => publishing.value || preparingReview.value || activeUploads.value || trackBusy.value || savingDetails.value)
 const ogVersion = ref(Date.now())
@@ -349,6 +356,7 @@ async function regenerateOg() {
 function clearReview() {
   if (review.value) URL.revokeObjectURL(review.value.url)
   review.value = null
+  showHiddenInReview.value = false
   reviewError.value = ''
 }
 
@@ -364,9 +372,9 @@ async function openPublishReview(target: Exclude<RideStatus, 'draft'>) {
     let savedOrder = await orderWrite
     if (orderTimer || savedOrder === false) savedOrder = await saveOrder(true)
     if (savedOrder === false) throw new Error('Save your photo and chapter order before reviewing.')
-    const { story, shareVersion } = await api.publishReview(rideId)
+    const { story, shareVersion, visibility } = await api.publishReview(rideId)
     const blob = await renderOgImage(story)
-    if (dialog.open && dialog.isConnected) review.value = { story, shareVersion, blob, url: URL.createObjectURL(blob) }
+    if (dialog.open && dialog.isConnected) review.value = { story, shareVersion, visibility, blob, url: URL.createObjectURL(blob) }
   } catch (e) {
     if (dialog.open) reviewError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -382,7 +390,9 @@ async function confirmPublish() {
   reviewError.value = ''
   try {
     const latest = await api.publishReview(rideId)
-    if (latest.shareVersion !== reviewed.shareVersion || JSON.stringify(latest.story) !== JSON.stringify(reviewed.story)) {
+    if (latest.shareVersion !== reviewed.shareVersion ||
+        JSON.stringify(latest.story) !== JSON.stringify(reviewed.story) ||
+        JSON.stringify(latest.visibility) !== JSON.stringify(reviewed.visibility)) {
       clearReview()
       throw new Error('Your ride changed during the review. Close this window and review it again.')
     }
@@ -478,11 +488,33 @@ onBeforeUnmount(clearReview)
           <section aria-labelledby="public-map-title" class="min-w-0">
             <h3 id="public-map-title" class="font-semibold">Route and photo locations</h3>
             <p class="mt-1 text-sm text-muted">{{ reviewPoints.length }} of {{ reviewPhotos.length }} story photos appear on the map.</p>
-            <p v-if="review.story.privacyTrimmed" class="mt-1 text-sm text-muted">Privacy zones remove parts of this route.</p>
-            <div v-if="review.story.route.length || reviewPoints.length" class="mt-2 h-56 overflow-hidden rounded-xl border border-line sm:h-64">
-              <StoryMap :route="review.story.route" :total-km="review.story.totalKm" :points="reviewPoints" :active-id="null" :d="review.story.totalKm" />
+            <p v-if="hiddenRoute.length || hiddenPins.length" class="mt-1 text-sm text-muted">
+              Privacy zones hide {{ hiddenRoute.length }} route {{ hiddenRoute.length === 1 ? 'section' : 'sections' }}
+              and {{ hiddenPins.length }} photo {{ hiddenPins.length === 1 ? 'location' : 'locations' }}.
+            </p>
+            <label v-if="hiddenRoute.length || hiddenPins.length" class="mt-2 flex items-center gap-2 text-sm">
+              <input v-model="showHiddenInReview" type="checkbox" />
+              Highlight hidden sections and locations
+            </label>
+            <p v-if="showHiddenInReview" class="mt-1 text-xs text-muted">Dashed lines and pink pin outlines are visible only in this editor.</p>
+            <div v-if="review.story.route.length || reviewPoints.length || showHiddenInReview" class="mt-2 h-56 overflow-hidden rounded-xl border border-line sm:h-64">
+              <StoryMap
+                :key="String(showHiddenInReview)"
+                :route="review.story.route" :total-km="review.story.totalKm" :points="reviewPoints" :active-id="null" :d="review.story.totalKm"
+                :hidden-route="showHiddenInReview ? hiddenRoute : undefined"
+                :hidden-points="showHiddenInReview ? hiddenPins : undefined"
+              />
             </div>
             <p v-else class="mt-2 text-sm text-muted">This story has no visible route or photo locations.</p>
+            <details v-if="hiddenReviewPhotos.length" class="mt-3 text-sm">
+              <summary class="cursor-pointer font-medium">See photos with hidden locations</summary>
+              <ul class="mt-2 space-y-1 text-muted">
+                <li v-for="{ photo, index } in hiddenReviewPhotos" :key="photo.id" class="flex items-center gap-2">
+                  <img :src="imgUrl(photo.id, photo.variants[0] ?? 480)" alt="" loading="lazy" class="size-9 rounded object-cover" />
+                  <span>Photo {{ index + 1 }}<template v-if="photo.caption"> · {{ photo.caption }}</template></span>
+                </li>
+              </ul>
+            </details>
           </section>
           <section aria-labelledby="share-preview-title" class="min-w-0">
             <h3 id="share-preview-title" class="font-semibold">Share image</h3>

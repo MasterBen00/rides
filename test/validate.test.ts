@@ -15,4 +15,8 @@ describe('ride date validation', () => {
     expect(validateRidePatch({ title: 'Mawa', date: '2026-02-31' }, true)).toEqual({ error: 'Date must be YYYY-MM-DD' })
     expect(validateRidePatch({ title: 'Mawa', date: '2026-02-28' }, true)).toEqual({ value: { title: 'Mawa', date: '2026-02-28' } })
   })
+  it('rejects dates with trailing content and still accepts surrounding whitespace', () => {
+    expect(validateRidePatch({ date: '2026-11-21 extra' })).toEqual({ error: 'Date must be YYYY-MM-DD' })
+    expect(validateRidePatch({ date: ' 2026-11-21 ' })).toEqual({ value: { date: '2026-11-21' } })
+  })
 })

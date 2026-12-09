@@ -17,6 +17,8 @@ const props = withDefaults(
     route: RouteVertex[][]
     totalKm: number
     points: MapPoint[]
+    hiddenRoute?: [number, number][][]
+    hiddenPoints?: MapPoint[]
     /** Photo to focus (null = whole route). */
     activeId: string | null
     /** Route drawn up to this distance (km). */
@@ -40,6 +42,8 @@ let raf = 0
 const allCoords = (): [number, number][] => [
   ...props.route.flat().map((v) => [v[0], v[1]] as [number, number]),
   ...props.points.map((p) => [p.lng, p.lat] as [number, number]),
+  ...(props.hiddenRoute?.flat() ?? []),
+  ...(props.hiddenPoints?.map((p): [number, number] => [p.lng, p.lat]) ?? []),
 ]
 
 function addLayers(m: MlMap) {
@@ -80,6 +84,17 @@ function addLayers(m: MlMap) {
       paint: { 'line-width': 4.5, 'line-gradient': gradientFor(i) },
     })
   })
+  if (props.hiddenRoute?.length) {
+    m.addSource('private-route', {
+      type: 'geojson',
+      tolerance: 0,
+      data: { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: props.hiddenRoute } },
+    })
+    m.addLayer({
+      id: 'private-route-dash', type: 'line', source: 'private-route',
+      paint: { 'line-color': dark ? '#fda4af' : '#be123c', 'line-width': 4, 'line-dasharray': [2, 1.5] },
+    })
+  }
   m.addSource('photos', { type: 'geojson', data: pointsGeo() })
   m.addLayer({
     id: 'photos-dot',
@@ -92,13 +107,20 @@ function addLayers(m: MlMap) {
       'circle-stroke-width': 2,
     },
   })
+  if (props.hiddenPoints?.length) {
+    m.addSource('private-photos', { type: 'geojson', data: pointsGeo(props.hiddenPoints) })
+    m.addLayer({
+      id: 'private-photos-dot', type: 'circle', source: 'private-photos',
+      paint: { 'circle-radius': 6, 'circle-color': '#5d1228', 'circle-stroke-color': '#fda4af', 'circle-stroke-width': 2.5 },
+    })
+  }
   ready = true
   updateProgress()
 }
 
-const pointsGeo = () => ({
+const pointsGeo = (points = props.points) => ({
   type: 'FeatureCollection' as const,
-  features: props.points.map((p) => ({ type: 'Feature' as const, properties: { id: p.id, interp: !!p.interpolated }, geometry: { type: 'Point' as const, coordinates: [p.lng, p.lat] } })),
+  features: points.map((p) => ({ type: 'Feature' as const, properties: { id: p.id, interp: !!p.interpolated }, geometry: { type: 'Point' as const, coordinates: [p.lng, p.lat] } })),
 })
 
 function gradientFor(i: number) {

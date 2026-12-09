@@ -8,6 +8,7 @@ import type {
   Photo,
   PrivacySettings,
   PrivacyZone,
+  PublishVisibility,
   PublicRideCard,
   Ride,
   RiderRef,
@@ -58,7 +59,10 @@ export function rideCard(ride: Ride, photos: Photo[], distanceKm: number, rider:
  * hidden photos are gone, route points inside privacy zones are removed, and photos inside a
  * zone lose their coordinates (they still appear in the story, just without a map position).
  */
-export function buildStory({ ride, photos, chapters, track, privacy, rider = null }: StoryInput): Story {
+export function buildStory(
+  { ride, photos, chapters, track, privacy, rider = null }: StoryInput,
+  revealEditorVisibility?: (visibility: PublishVisibility) => void,
+): Story {
   const vis = visiblePhotos(photos)
   const located = resolveLocations(vis)
   const zones = privacy.enabled ? privacy.zones : []
@@ -120,6 +124,33 @@ export function buildStory({ ride, photos, chapters, track, privacy, rider = nul
       d: ds[i]!,
     }
   })
+
+  if (revealEditorVisibility) {
+    const nextShown = new Map<RouteVertex, RouteVertex>()
+    for (const segment of segments) {
+      for (let i = 1; i < segment.length; i++) nextShown.set(segment[i - 1]!, segment[i]!)
+    }
+    const hiddenRoute: PublishVisibility['hiddenRoute'] = []
+    let hiddenSegment: [number, number][] | undefined
+    for (let i = 1; i < vertices.length; i++) {
+      const from = vertices[i - 1]!.v, to = vertices[i]!.v
+      if (nextShown.get(from) === to) {
+        hiddenSegment = undefined
+        continue
+      }
+      if (!hiddenSegment) {
+        hiddenSegment = [[from[0], from[1]]]
+        hiddenRoute.push(hiddenSegment)
+      }
+      hiddenSegment.push([to[0], to[1]])
+    }
+    const hiddenPins = items.flatMap((item) => {
+      if (item.kind !== 'photo' || item.lat != null) return []
+      const location = located.get(item.id)
+      return location ? [{ id: item.id, lat: location.lat, lng: location.lng }] : []
+    })
+    revealEditorVisibility({ hiddenRoute, hiddenPins })
+  }
 
   // ---- stats ---------------------------------------------------------------------------------
   const base = hasTrack && ride.trackStats

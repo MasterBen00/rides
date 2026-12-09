@@ -40,7 +40,7 @@ export function validateRidePatch(body: unknown, creating = false, defaultBike =
   }
   if ('subtitle' in body) out.subtitle = text(body.subtitle, 240) ?? ''
   if ('date' in body || creating) {
-    const d = text(body.date, 10)
+    const d = typeof body.date === 'string' ? body.date.trim() : undefined
     if (!d || !isCalendarDate(d)) return { error: 'Date must be YYYY-MM-DD' }
     out.date = d
   }
