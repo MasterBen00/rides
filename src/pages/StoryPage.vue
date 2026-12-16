@@ -15,13 +15,14 @@ import { prefersReducedMotion } from '../lib/map'
 import NotFound from './NotFound.vue'
 
 const route = useRoute()
+const demo = route.name === 'demo'
 const story = ref<Story | null>(null)
 const notFound = ref(false)
 const error = ref<string | null>(null)
 
 async function load() {
   try {
-    story.value = await api.story(String(route.params.slug))
+    story.value = demo ? (await import('../lib/sample')).sampleStory() : await api.story(String(route.params.slug))
     document.title = `${story.value.ride.title} · Rides`
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) notFound.value = true
@@ -57,6 +58,7 @@ const routeNote = computed(() => {
   const s = story.value
   if (!s) return ''
   const parts: string[] = []
+  if (demo) return 'Illustrated sample with a simulated GPS track.'
   if (s.routeKind === 'track') parts.push('Route from a recorded GPS track.')
   else if (s.routeKind === 'photos') parts.push('Approximate route: photo locations joined in time order with smoothed straight lines, not snapped to roads.')
   if (s.privacyTrimmed) parts.push('Parts near private places are hidden.')
@@ -154,7 +156,7 @@ const lightbox = ref<number | null>(null)
 const openPhoto = (id: string) => (lightbox.value = photos.value.findIndex((p) => p.id === id))
 
 // ---- share -----------------------------------------------------------------------------------
-const shareUrl = computed(() => (story.value ? `${location.origin}/r/${story.value.ride.slug}` : ''))
+const shareUrl = computed(() => demo ? location.origin + '/demo' : (story.value ? `${location.origin}/r/${story.value.ride.slug}` : ''))
 const embedCode = computed(() =>
   story.value
     ? `<iframe src="${location.origin}/embed/${story.value.ride.slug}" title="${story.value.ride.title.replace(/"/g, '&quot;')}" width="100%" height="380" style="border:0;border-radius:24px;overflow:hidden" loading="lazy"></iframe>`
@@ -208,7 +210,7 @@ watch(() => route.params.slug, () => location.reload())
   </div>
   <div v-else>
     <!-- ============ HERO ============ -->
-    <section class="relative h-[100svh] min-h-[560px] overflow-hidden bg-[#05060a] text-white">
+    <section class="relative h-[100svh] min-h-[740px] sm:min-h-[650px] overflow-hidden bg-[#05060a] text-white">
       <div ref="heroImg" class="absolute inset-0 will-change-transform" style="transform: scale(1.06)">
         <RideImage
           v-if="story.ride.cover"
@@ -230,11 +232,12 @@ watch(() => route.params.slug, () => location.reload())
       </SiteHeader>
 
       <div class="absolute inset-x-0 bottom-0 z-10 mx-auto max-w-6xl px-4 pb-14 sm:px-8 sm:pb-20">
-        <div v-if="story.ride.status !== 'published'" class="mb-4 inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-amber-300/15 px-3 py-1 font-mono text-[0.6875rem] tracking-[0.14em] text-amber-200 uppercase">
+        <p v-if="demo" class="mb-4 font-mono text-xs tracking-widest text-white uppercase">Illustrated sample · Simulated route</p>
+        <div v-else-if="story.ride.status !== 'published'" class="mb-4 inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-amber-300/15 px-3 py-1 font-mono text-[0.6875rem] tracking-[0.14em] text-amber-200 uppercase">
           {{ story.ride.status === 'draft' ? 'Draft preview: only you can see this' : 'Unlisted: only people with the link' }}
         </div>
         <p class="rise font-mono text-xs tracking-[0.18em] text-white/75 uppercase">
-          {{ formatDate(story.ride.date) }} · {{ story.ride.bike }}
+          {{ formatDate(story.ride.date) }} · {{ demo ? 'Dhaka to Mawa' : story.ride.bike }}
         </p>
         <h1 class="rise mt-4 max-w-4xl font-display text-[clamp(2.75rem,8vw,7rem)] leading-[0.92] font-bold tracking-[-0.03em] text-balance" style="animation-delay: 80ms">
           {{ story.ride.title }}
@@ -363,7 +366,8 @@ watch(() => route.params.slug, () => location.reload())
       <div class="mx-auto max-w-3xl text-center">
         <p class="eyebrow">End of the ride</p>
         <h2 class="mt-4 font-display text-5xl font-bold tracking-tight sm:text-6xl">
-          <span class="text-gradient">{{ formatKm(story.stats.distanceKm) }} km</span> on the {{ story.ride.bike }}.
+          <span class="text-gradient">{{ formatKm(story.stats.distanceKm) }} km</span>
+          {{ demo ? 'to the river.' : 'on the ' + story.ride.bike + '.' }}
         </h2>
         <p v-if="story.ride.startPlace && story.ride.endPlace" class="mt-4 text-muted">{{ story.ride.startPlace }} → {{ story.ride.endPlace }}</p>
         <p v-if="story.ride.rider" class="mt-2 text-muted">
@@ -371,10 +375,10 @@ watch(() => route.params.slug, () => location.reload())
         </p>
         <div class="mt-10 flex flex-wrap justify-center gap-3">
           <button type="button" class="btn btn-primary" @click="copy(shareUrl, 'link')">{{ copied === 'link' ? 'Link copied' : 'Copy link' }}</button>
-          <button type="button" class="btn btn-ghost" @click="copy(embedCode, 'embed')">{{ copied === 'embed' ? 'Embed code copied' : 'Copy embed code' }}</button>
+          <button v-if="!demo" type="button" class="btn btn-ghost" @click="copy(embedCode, 'embed')">{{ copied === 'embed' ? 'Embed code copied' : 'Copy embed code' }}</button>
           <RouterLink to="/" class="btn btn-ghost">All rides</RouterLink>
         </div>
-        <details class="mx-auto mt-8 max-w-2xl text-left">
+        <details v-if="!demo" class="mx-auto mt-8 max-w-2xl text-left">
           <summary class="cursor-pointer text-center font-mono text-[0.6875rem] tracking-[0.14em] text-muted uppercase">Embed snippet</summary>
           <pre class="card mt-3 overflow-x-auto p-4 font-mono text-xs whitespace-pre-wrap text-muted">{{ embedCode }}</pre>
         </details>

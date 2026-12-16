@@ -90,7 +90,16 @@ export const api = {
 }
 
 /** URL of a photo variant. */
-export const imgUrl = (id: string, size: number) => `/img/${id}/${size}`
+const sampleImages = import.meta.glob<string>('../../test/fixtures/0[124567]-*.jpg', {
+  eager: true, query: '?url', import: 'default',
+})
+export const imgUrl = (id: string, size: number) => {
+  if (id.startsWith('demo-')) {
+    const sample = sampleImages[`../../test/fixtures/${id.slice(5)}.jpg`]
+    if (sample) return sample
+  }
+  return `/img/${id}/${size}`
+}
 
 /** srcset for the variants that exist (variant sizes are the longest edge; descriptors need the width). */
 export const srcset = (id: string, variants: number[], width: number, height: number) =>

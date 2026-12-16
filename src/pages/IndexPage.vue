@@ -8,6 +8,7 @@ import RideGrid from '../components/RideGrid.vue'
 import RideImage from '../components/RideImage.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import SiteHeader from '../components/SiteHeader.vue'
+import sampleCover from '../../test/fixtures/02-babubazar-bridge.jpg'
 import { api } from '../lib/api'
 import { prefersReducedMotion } from '../lib/map'
 
@@ -60,21 +61,32 @@ onMounted(async () => {
     <main class="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 sm:px-8">
       <section class="pt-10 pb-12 sm:pt-16">
         <p class="eyebrow rise">Weekend motorbike rides · Bangladesh</p>
-        <h1 class="rise mt-4 font-display text-[clamp(3.25rem,10vw,8rem)] leading-[0.9] font-bold tracking-[-0.04em]" style="animation-delay: 60ms">
+        <h1 v-if="data?.rides.length" class="rise mt-4 font-display text-[clamp(3.25rem,10vw,8rem)] leading-[0.9] font-bold tracking-[-0.04em]" style="animation-delay: 60ms">
           <span class="text-gradient">{{ formatKm(counter) }}</span> km<br />
           <span class="text-muted">and counting.</span>
         </h1>
+        <h1 v-else class="mt-4 font-display text-5xl font-bold tracking-tight sm:text-7xl">Stories from <span class="text-gradient">the road.</span></h1>
         <p class="rise mt-6 max-w-xl text-lg text-muted" style="animation-delay: 120ms">
           Rides told as photo stories by Baniamin and friends: where we went, what we saw and the road in between. Scroll a story and the map rides along.
         </p>
-        <div v-if="data" class="rise mt-8 flex flex-wrap gap-2" style="animation-delay: 180ms">
+        <div v-if="data?.rides.length" class="rise mt-8 flex flex-wrap gap-2" style="animation-delay: 180ms">
           <span class="chip">{{ data.rides.length }} ride{{ data.rides.length === 1 ? '' : 's' }}</span>
           <span class="chip">{{ data.totalPhotos }} photos</span>
           <span v-if="data.riders.length > 1" class="chip">{{ data.riders.length }} riders</span>
         </div>
       </section>
 
-      <section v-if="data && data.riders.length" class="mb-12" aria-labelledby="riders-h">
+      <RouterLink v-if="!data?.rides.length && (data || error)" to="/demo" class="card mb-12 grid overflow-hidden sm:grid-cols-2">
+        <img :src="sampleCover" alt="" class="h-48 w-full object-cover sm:h-full" />
+        <div class="self-center p-6 sm:p-10">
+          <p class="eyebrow">Illustrated sample · Dhaka to Mawa</p>
+          <h2 class="mt-3 font-display text-3xl font-bold">Morning on the Padma</h2>
+          <p class="mt-3 text-muted">Follow a fictional ride through six stops and see the route unfold on the map.</p>
+          <span class="btn btn-primary mt-5">Explore the sample ride →</span>
+        </div>
+      </RouterLink>
+
+      <section v-if="data?.rides.length && data.riders.length" class="mb-12" aria-labelledby="riders-h">
         <h2 id="riders-h" class="eyebrow mb-3">Riders</h2>
         <ul class="flex flex-wrap gap-2">
           <li v-for="r in data.riders" :key="r.handle">
@@ -99,7 +111,7 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section v-if="data">
+      <section v-if="data?.rides.length">
         <div class="mb-6 flex items-end justify-between gap-4">
           <h2 class="font-display text-3xl font-bold tracking-tight">Rides</h2>
           <div class="flex rounded-full border border-line bg-surface-2 p-1 text-xs" role="tablist" aria-label="View">
@@ -109,9 +121,7 @@ onMounted(async () => {
           </div>
         </div>
 
-        <p v-if="!data.rides.length" class="card p-10 text-center text-muted">No published rides yet. The first one is on its way.</p>
-
-        <RideGrid v-else-if="view === 'grid'" :rides="data.rides" show-rider />
+        <RideGrid v-if="view === 'grid'" :rides="data.rides" show-rider />
 
         <ol v-else class="relative border-l border-line pl-6 sm:pl-10">
           <li v-for="g in byYear" :key="g.year" class="mb-12">

@@ -40,6 +40,17 @@ export function tintStyle(map: MlMap, theme: 'dark' | 'light') {
   }
   set('background', 'background-color', '#07080d')
   set('water', 'fill-color', '#0d1322')
+  // The dark style references a wood pattern and a hyphenated icon absent from its sprite.
+  if (map.getLayer('landcover_wood') && map.getPaintProperty('landcover_wood', 'fill-pattern') === 'wood-pattern') {
+    map.setPaintProperty('landcover_wood', 'fill-pattern', undefined)
+  }
+  for (const layer of ['place_town', 'place_city', 'place_city_large']) {
+    if (!map.getLayer(layer)) continue
+    const icon: unknown = map.getLayoutProperty(layer, 'icon-image')
+    if (Array.isArray(icon) && icon[0] === 'step' && icon[2] === 'circle-11' && typeof icon[3] === 'number') {
+      map.setLayoutProperty(layer, 'icon-image', ['step', ['zoom'], 'circle_11', icon[3], ''])
+    }
+  }
   for (const l of map.getStyle().layers ?? []) {
     if (l.id.startsWith('landcover') || l.id.startsWith('landuse') || l.id === 'park') set(l.id, 'fill-color', '#0b0d15')
   }

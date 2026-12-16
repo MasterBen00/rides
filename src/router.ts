@@ -4,6 +4,7 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', name: 'index', component: () => import('./pages/IndexPage.vue') },
+    { path: '/demo', name: 'demo', component: () => import('./pages/StoryPage.vue') },
     { path: '/r/:slug', name: 'story', component: () => import('./pages/StoryPage.vue') },
     { path: '/u/:handle', name: 'rider', component: () => import('./pages/RiderPage.vue') },
     { path: '/login/:token', name: 'login-link', component: () => import('./pages/LoginLinkPage.vue'), meta: { title: 'Sign in · Rides' } },
