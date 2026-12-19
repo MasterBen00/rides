@@ -32,12 +32,18 @@ async function load() {
 
 // ---- derived --------------------------------------------------------------------------------
 const items = computed<StoryItem[]>(() => story.value?.items ?? [])
+const chapters = computed(() => items.value.flatMap((item, index) => item.kind === 'chapter' ? [{ item, index }] : []))
 const photos = computed(() => items.value.filter((i): i is StoryPhoto => i.kind === 'photo'))
 const mapPoints = computed<MapPoint[]>(() =>
   photos.value.filter((p) => p.lat != null && p.lng != null).map((p) => ({ id: p.id, lat: p.lat!, lng: p.lng!, interpolated: p.locationSource === 'interpolated' })),
 )
 const hasMap = computed(() => !!story.value && (story.value.route.length > 0 || mapPoints.value.length > 0))
 const chapterNo = (id: string) => items.value.filter((i) => i.kind === 'chapter').findIndex((c) => c.id === id) + 1
+
+function openChapter(index: number) {
+  scrollToItem(index)
+  itemEls.value[index]?.querySelector('h2')?.focus({ preventScroll: true })
+}
 
 const stats = computed(() => {
   const s = story.value?.stats
@@ -275,6 +281,16 @@ watch(() => route.params.slug, () => location.reload())
         </div>
       </div>
       <p v-if="routeNote" class="mx-auto max-w-6xl px-4 pb-8 text-xs text-faint sm:px-8">{{ routeNote }}</p>
+      <nav v-if="chapters.length" aria-label="Ride chapters" class="mx-auto max-w-6xl px-4 pb-8 sm:px-8">
+        <h2 class="eyebrow mb-3">Ride chapters</h2>
+        <ol class="flex flex-wrap gap-2">
+          <li v-for="({ item, index }, number) in chapters" :key="item.id" class="max-w-full">
+            <button type="button" class="btn btn-sm h-auto whitespace-normal text-left" @click="openChapter(index)">
+              {{ number + 1 }}. {{ item.title }}
+            </button>
+          </li>
+        </ol>
+      </nav>
     </section>
 
     <!-- ============ STORY ============ -->
@@ -316,7 +332,7 @@ watch(() => route.params.slug, () => location.reload())
             :class="activeIndex === i ? 'opacity-100' : 'opacity-60'"
           >
             <p class="eyebrow">Chapter {{ chapterNo(it.id) }}</p>
-            <h2 class="mt-3 font-display text-[clamp(2.25rem,5vw,4rem)] leading-[0.98] font-bold tracking-[-0.02em] text-balance">{{ it.title }}</h2>
+            <h2 tabindex="-1" class="mt-3 font-display text-[clamp(2.25rem,5vw,4rem)] leading-[0.98] font-bold tracking-[-0.02em] text-balance">{{ it.title }}</h2>
             <div v-if="it.body" class="prose-lite mt-5 max-w-xl text-lg leading-relaxed text-muted" v-html="renderMarkdownLite(it.body)" />
             <div class="bg-signal mt-8 h-1 w-16 rounded-full" />
           </div>
