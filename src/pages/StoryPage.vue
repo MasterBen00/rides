@@ -144,12 +144,12 @@ function seek(d: number) {
   scrollToItem(best)
 }
 
-function scrollToItem(i: number) {
+function scrollToItem(i: number, instant = false) {
   const el = itemEls.value[i]
   if (!el) return
   const mapH = !isDesktop.value && mapBox.value ? mapBox.value.getBoundingClientRect().height : 0
   const y = el.getBoundingClientRect().top + window.scrollY - mapH - 24
-  window.scrollTo({ top: y, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  window.scrollTo({ top: y, behavior: instant || prefersReducedMotion() ? 'auto' : 'smooth' })
 }
 
 function selectPhoto(id: string) {
@@ -163,6 +163,8 @@ const openPhoto = (id: string) => (lightbox.value = photos.value.findIndex((p) =
 
 // ---- share -----------------------------------------------------------------------------------
 const shareUrl = computed(() => demo ? location.origin + '/demo' : (story.value ? `${location.origin}/r/${story.value.ride.slug}` : ''))
+const chapterUrl = (id: string) => `${shareUrl.value}?chapter=${encodeURIComponent(id)}`
+const chapterCopyFailed = ref<string | null>(null)
 const embedCode = computed(() =>
   story.value
     ? `<iframe src="${location.origin}/embed/${story.value.ride.slug}" title="${story.value.ride.title.replace(/"/g, '&quot;')}" width="100%" height="380" style="border:0;border-radius:24px;overflow:hidden" loading="lazy"></iframe>`
@@ -174,9 +176,15 @@ async function copy(text: string, what: string) {
     await navigator.clipboard.writeText(text)
     copied.value = what
     setTimeout(() => (copied.value = null), 1800)
+    return true
   } catch {
     copied.value = null
+    return false
   }
+}
+
+async function copyChapter(id: string) {
+  chapterCopyFailed.value = await copy(chapterUrl(id), `chapter-${id}`) ? null : id
 }
 
 let mq: MediaQueryList | null = null
@@ -196,6 +204,8 @@ onMounted(async () => {
   if (unmounted) return
   window.addEventListener('scroll', onScroll, { passive: true })
   window.addEventListener('resize', onScroll)
+  const linkedChapter = chapters.value.find(({ item }) => item.id === route.query.chapter)
+  if (linkedChapter) scrollToItem(linkedChapter.index, true)
   measure()
 })
 onBeforeUnmount(() => {
@@ -335,6 +345,11 @@ watch(() => route.params.slug, () => location.reload())
             <h2 tabindex="-1" class="mt-3 font-display text-[clamp(2.25rem,5vw,4rem)] leading-[0.98] font-bold tracking-[-0.02em] text-balance">{{ it.title }}</h2>
             <div v-if="it.body" class="prose-lite mt-5 max-w-xl text-lg leading-relaxed text-muted" v-html="renderMarkdownLite(it.body)" />
             <div class="bg-signal mt-8 h-1 w-16 rounded-full" />
+            <div v-if="story.ride.status !== 'draft'" class="mt-5 flex flex-wrap items-center gap-2">
+              <button type="button" class="btn btn-sm" @click="copyChapter(it.id)">Copy chapter link</button>
+              <span v-if="copied === `chapter-${it.id}`" role="status" class="text-sm text-muted">Chapter link copied</span>
+              <a v-if="chapterCopyFailed === it.id" :href="chapterUrl(it.id)" class="text-sm underline">Open chapter permalink</a>
+            </div>
           </div>
 
           <!-- photo -->
