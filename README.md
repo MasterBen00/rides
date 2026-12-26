@@ -219,3 +219,7 @@ Existing sessions end with the deploy (the cookie format changed), so sign in ag
 ---
 
 Made by [Baniamin Shams](https://baniamin.com).
+
+## Licence
+
+The code is open source under the [MIT licence](LICENSE). The map data keeps the terms of its sources.
